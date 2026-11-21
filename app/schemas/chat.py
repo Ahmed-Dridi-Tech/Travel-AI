@@ -35,6 +35,7 @@ class ChatResponse(BaseModel):
     tool_used: str
     tool_success: bool
     llm_tokens_used: int
+    inquiry_status: str | None = None  # "pending_approval" when this turn recorded a flight/hotel request
 
 
 class HistoryMessage(BaseModel):

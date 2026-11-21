@@ -38,5 +38,125 @@
   "douz": {
     "description_fr": "Porte du Sahara, point de départ des randonnées à dos de dromadaire et en 4x4 dans les dunes. Elle accueille traditionnellement un festival du Sahara en hiver.",
     "description_en": "Gateway to the Sahara, starting point for camel and 4x4 trips into the dunes. It traditionally hosts a Sahara festival in winter."
+  },
+  "paris": {
+    "description_fr": "Capitale de la France, célèbre pour la tour Eiffel, le Louvre et des quartiers comme Montmartre et le Marais. Une destination classique pour une escapade culturelle ou gastronomique.",
+    "description_en": "Capital of France, famous for the Eiffel Tower, the Louvre and neighbourhoods such as Montmartre and the Marais. A classic choice for a cultural or food-focused break."
+  },
+  "rome": {
+    "description_fr": "Capitale de l'Italie, où se côtoient le Colisée, le Forum romain et le Vatican. Réputée pour sa cuisine et ses places animées.",
+    "description_en": "Capital of Italy, where the Colosseum, the Roman Forum and the Vatican stand side by side. Known for its food and lively squares."
+  },
+  "barcelona": {
+    "description_fr": "Ville catalane au bord de la Méditerranée, connue pour l'architecture de Gaudí, dont la Sagrada Família. Elle associe plages urbaines, musées et vie nocturne.",
+    "description_en": "Catalan city on the Mediterranean, known for Gaudí's architecture, including the Sagrada Família. It combines city beaches, museums and nightlife."
+  },
+  "london": {
+    "description_fr": "Capitale du Royaume-Uni, avec Big Ben, le British Museum et la Tamise. Grand centre d'affaires et de culture, avec une offre de musées en grande partie gratuite.",
+    "description_en": "Capital of the United Kingdom, with Big Ben, the British Museum and the Thames. A major business and cultural hub, with many museums that are free to enter."
+  },
+  "madrid": {
+    "description_fr": "Capitale de l'Espagne, réputée pour le musée du Prado, le parc du Retiro et ses tapas. Sa vie nocturne est parmi les plus animées d'Europe.",
+    "description_en": "Capital of Spain, known for the Prado Museum, Retiro Park and its tapas. Its nightlife is among the liveliest in Europe."
+  },
+  "amsterdam": {
+    "description_fr": "Ville néerlandaise traversée de canaux, avec le Rijksmuseum et la maison d'Anne Frank. Elle se visite facilement à pied ou à vélo.",
+    "description_en": "Dutch city of canals, home to the Rijksmuseum and the Anne Frank House. It is easy to explore on foot or by bike."
+  },
+  "athens": {
+    "description_fr": "Capitale de la Grèce, dominée par l'Acropole et le Parthénon. Ses quartiers comme Plaka offrent tavernes et ruelles historiques.",
+    "description_en": "Capital of Greece, dominated by the Acropolis and the Parthenon. Neighbourhoods such as Plaka offer tavernas and historic lanes."
+  },
+  "prague": {
+    "description_fr": "Capitale de la République tchèque, connue pour son centre historique, le pont Charles et le château. Réputée pour ses marchés de Noël en décembre.",
+    "description_en": "Capital of the Czech Republic, known for its historic centre, Charles Bridge and castle. Famous for its Christmas markets in December."
+  },
+  "vienna": {
+    "description_fr": "Capitale de l'Autriche, ville impériale des palais de Schönbrunn et du Belvédère. Célèbre pour ses salons de café et sa tradition musicale.",
+    "description_en": "Capital of Austria, an imperial city of palaces such as Schönbrunn and the Belvedere. Famous for its coffee houses and musical tradition."
+  },
+  "lisbon": {
+    "description_fr": "Capitale du Portugal, bâtie sur sept collines au bord du Tage, avec ses tramways et le quartier de l'Alfama. Une destination abordable à l'échelle de l'Europe de l'Ouest.",
+    "description_en": "Capital of Portugal, built on seven hills beside the Tagus, with its trams and the Alfama district. A relatively affordable destination for Western Europe."
+  },
+  "milan": {
+    "description_fr": "Capitale italienne de la mode et des affaires, avec la cathédrale du Duomo et La Scala. Un point de départ pratique pour les lacs du nord de l'Italie.",
+    "description_en": "Italy's capital of fashion and business, with the Duomo cathedral and La Scala. A convenient base for the northern Italian lakes."
+  },
+  "brussels": {
+    "description_fr": "Capitale de la Belgique et siège des institutions européennes, connue pour la Grand-Place. Réputée pour ses chocolats, ses gaufres et sa bière.",
+    "description_en": "Capital of Belgium and seat of the European institutions, known for the Grand-Place. Famous for its chocolate, waffles and beer."
+  },
+  "berlin": {
+    "description_fr": "Capitale de l'Allemagne, marquée par son histoire, avec la porte de Brandebourg et les vestiges du Mur. Elle compte de nombreux musées et une scène culturelle très active.",
+    "description_en": "Capital of Germany, shaped by its history, with the Brandenburg Gate and remains of the Wall. It has many museums and a very active cultural scene."
+  },
+  "dubai": {
+    "description_fr": "Métropole des Émirats arabes unis, connue pour la tour Burj Khalifa, ses centres commerciaux et ses plages. L'hiver y est la saison la plus agréable.",
+    "description_en": "Metropolis of the United Arab Emirates, known for the Burj Khalifa, its malls and its beaches. Winter is the most pleasant season."
+  },
+  "istanbul": {
+    "description_fr": "Ville à cheval sur l'Europe et l'Asie, avec Sainte-Sophie, la Mosquée bleue et le Grand Bazar. Le Bosphore se découvre en bateau.",
+    "description_en": "City spanning Europe and Asia, with Hagia Sophia, the Blue Mosque and the Grand Bazaar. The Bosphorus is best seen by boat."
+  },
+  "abu-dhabi": {
+    "description_fr": "Capitale des Émirats arabes unis, avec la grande mosquée Cheikh Zayed et le Louvre Abu Dhabi. Plus calme que Dubaï, avec de belles plages et parcs à thème.",
+    "description_en": "Capital of the United Arab Emirates, with the Sheikh Zayed Grand Mosque and the Louvre Abu Dhabi. Calmer than Dubai, with good beaches and theme parks."
+  },
+  "doha": {
+    "description_fr": "Capitale du Qatar, avec le musée d'Art islamique et le souk Waqif. Ville moderne et en pleine expansion, surtout agréable en hiver.",
+    "description_en": "Capital of Qatar, with the Museum of Islamic Art and Souq Waqif. A modern, fast-growing city, most pleasant in winter."
+  },
+  "amman": {
+    "description_fr": "Capitale de la Jordanie, avec sa citadelle et son théâtre romain. Point de départ habituel pour visiter Pétra, la mer Morte et le Wadi Rum.",
+    "description_en": "Capital of Jordan, with its citadel and Roman theatre. The usual starting point for visiting Petra, the Dead Sea and Wadi Rum."
+  },
+  "beirut": {
+    "description_fr": "Capitale du Liban, au bord de la Méditerranée, réputée pour sa gastronomie et sa vie nocturne. Ses quartiers mêlent patrimoine ottoman et architecture contemporaine.",
+    "description_en": "Capital of Lebanon on the Mediterranean, known for its food and nightlife. Its districts mix Ottoman heritage and contemporary architecture."
+  },
+  "casablanca": {
+    "description_fr": "Plus grande ville du Maroc et capitale économique du pays, avec la mosquée Hassan II au bord de l'océan. Ville moderne, plus orientée affaires que tourisme.",
+    "description_en": "Morocco's largest city and economic capital, with the Hassan II Mosque on the Atlantic shore. A modern city, more business-oriented than tourist-oriented."
+  },
+  "marrakech": {
+    "description_fr": "Ville impériale du Maroc, avec la place Jemaa el-Fna, ses souks et les jardins Majorelle. Les riads de la médina offrent un hébergement typique.",
+    "description_en": "Imperial city of Morocco, with Jemaa el-Fna square, its souks and the Majorelle Garden. Riads in the medina offer typical accommodation."
+  },
+  "cairo": {
+    "description_fr": "Capitale de l'Égypte, proche des pyramides de Gizeh et du Grand Musée égyptien. Les mois d'hiver sont les plus supportables pour la visite.",
+    "description_en": "Capital of Egypt, close to the Giza pyramids and the Grand Egyptian Museum. The winter months are the most comfortable for sightseeing."
+  },
+  "dakar": {
+    "description_fr": "Capitale du Sénégal, sur la presqu'île du Cap-Vert, avec l'île de Gorée et le monument de la Renaissance africaine. Connue pour sa scène musicale et ses plages.",
+    "description_en": "Capital of Senegal, on the Cap-Vert peninsula, with Gorée Island and the African Renaissance Monument. Known for its music scene and beaches."
+  },
+  "accra": {
+    "description_fr": "Capitale du Ghana, sur le golfe de Guinée, avec ses marchés animés et ses sites liés à l'histoire de l'indépendance. Elle accueille de nombreux voyageurs d'affaires.",
+    "description_en": "Capital of Ghana on the Gulf of Guinea, with lively markets and sites tied to the story of independence. It receives many business travellers."
+  },
+  "bangkok": {
+    "description_fr": "Capitale de la Thaïlande, avec le Grand Palais, ses temples et ses marchés flottants. Réputée pour sa cuisine de rue et ses prix accessibles sur place.",
+    "description_en": "Capital of Thailand, with the Grand Palace, its temples and floating markets. Known for its street food and affordable local prices."
+  },
+  "bali": {
+    "description_fr": "Île indonésienne connue pour ses plages, ses rizières en terrasses et ses temples. La saison sèche, d'avril à septembre, est la plus recherchée.",
+    "description_en": "Indonesian island known for its beaches, terraced rice fields and temples. The dry season, from April to September, is the most popular."
+  },
+  "tokyo": {
+    "description_fr": "Capitale du Japon, qui associe quartiers ultramodernes comme Shibuya et temples traditionnels comme Sensō-ji. Le printemps et l'automne sont les saisons les plus appréciées.",
+    "description_en": "Capital of Japan, combining ultramodern districts such as Shibuya with traditional temples such as Sensō-ji. Spring and autumn are the most popular seasons."
+  },
+  "singapore": {
+    "description_fr": "Cité-État très moderne, avec les Gardens by the Bay, Sentosa et une grande diversité culinaire. Très propre et facile à parcourir, y compris en famille.",
+    "description_en": "Highly modern city-state, with Gardens by the Bay, Sentosa and great culinary diversity. Very clean and easy to get around, including with a family."
+  },
+  "new-york": {
+    "description_fr": "Plus grande ville des États-Unis, avec Times Square, Central Park et la statue de la Liberté. Un visa américain est requis pour les voyageurs tunisiens.",
+    "description_en": "Largest city in the United States, with Times Square, Central Park and the Statue of Liberty. A US visa is required for Tunisian travellers."
+  },
+  "montreal": {
+    "description_fr": "Grande ville francophone du Québec, avec le Vieux-Montréal, le mont Royal et de nombreux festivals en été. Une destination appréciée des voyageurs francophones.",
+    "description_en": "Major French-speaking city of Quebec, with Old Montreal, Mount Royal and many summer festivals. A popular choice for French-speaking travellers."
   }
 }

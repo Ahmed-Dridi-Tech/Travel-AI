@@ -17,6 +17,10 @@ data/models/
 *.joblib
 *.ftz
 
+# Temporary voice recordings
+data/temp/*
+!data/temp/.gitkeep
+
 # Secrets and local config (only .env.example is committed)
 .env.local
 .env.*.local

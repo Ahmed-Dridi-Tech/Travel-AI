@@ -164,3 +164,19 @@ def test_extract_batch_with_intents(ex: EntityExtractor) -> None:
 @pytest.mark.parametrize("text", ["météo", "vol", "hôtel", "weather", "taux de change", "billet d'avion"])
 def test_request_words_are_never_places(ex: EntityExtractor, text: str) -> None:
     assert ex.extract(text).destinations == []
+
+
+@pytest.mark.parametrize(
+    ("text", "travelers"),
+    [
+        ("نحب نحجز فندق في باريس من 20 إلى 27 ديسمبر لشخصين", 2),  # "to" is folded to الي before matching; the dual means two people
+        ("بنفرين", 2),
+        ("nheb hotel fi paris mel 20 lel 27 decembre l 2 personnes", 2),  # Tunisian Latin: mel ... lel ...
+        ("من 20 حتى 27 ديسمبر", None),
+    ],
+)
+def test_arabic_and_tunisian_stay_dates_and_guests(ex: EntityExtractor, text: str, travelers: int | None) -> None:
+    r = ex.extract(text, intent="hotel_inquiry")
+    assert r.travelers == travelers
+    if "20" in text:
+        assert [(d.type, d.normalized) for d in r.dates] == [("range", "2026-12-20/2026-12-27")]

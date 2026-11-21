@@ -30,6 +30,7 @@ class ChatService:
             tool_used=agent.tool_used,
             tool_success=agent.tool_success,
             llm_tokens_used=agent.llm_tokens_used,
+            inquiry_status=agent.inquiry_status,
         )
 
     async def get_history(self, db: AsyncSession, session_id: str) -> HistoryResponse:

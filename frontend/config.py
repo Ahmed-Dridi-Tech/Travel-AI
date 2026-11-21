@@ -7,6 +7,7 @@ API_BASE_URL: str = os.getenv("API_BASE_URL", "http://localhost:8000")
 PAGE_TITLE: str = "Rihla — Assistant Voyage Tunisie"
 REFRESH_INTERVAL_SECONDS: int = int(os.getenv("REFRESH_INTERVAL_SECONDS", "30"))
 REQUEST_TIMEOUT_SECONDS: float = float(os.getenv("REQUEST_TIMEOUT_SECONDS", "15"))
+VOICE_TIMEOUT_SECONDS: float = float(os.getenv("VOICE_TIMEOUT_SECONDS", "90"))  # Whisper's first call loads/downloads the model
 
 
 _DOTENV = Path(__file__).resolve().parents[1] / ".env"

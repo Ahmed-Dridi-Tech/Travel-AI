@@ -19,6 +19,8 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "httpx>=0.27",
     "anthropic>=0.40",
+    "python-multipart>=0.0.9",  # audio upload on POST /api/v1/voice/transcribe
+    "twilio>=9.0",  # WhatsApp confirmation when an inquiry is approved
 ]
 
 [project.optional-dependencies]
@@ -35,6 +37,16 @@ frontend = [
     "streamlit>=1.38",
     "pandas>=2.2",
     "plotly>=5.24",
+    # Voice mode: Whisper + gTTS run inside the API process, the recorder widget in Streamlit.
+    # Also needs the ffmpeg binary on PATH. gTTS pins click<8.2: install it with click left at >=8.2.
+    "openai-whisper",
+    "gTTS",
+    "streamlit-audiorecorder",
+]
+# Real-time voice agent (LiveKit). Deployed separately: see app/voice_agent/README.md.
+voice-agent = [
+    "livekit-agents[silero,deepgram,cartesia]>=1.8,<2",
+    "gTTS>=2.5",
 ]
 dev = [
     "pytest>=8.2",
@@ -51,6 +63,10 @@ include = ["app*"]
 testpaths = ["tests"]
 addopts = "-q"
 asyncio_mode = "auto"
+markers = [
+    "live_amadeus: calls the real Amadeus sandbox (needs AMADEUS_API_KEY / AMADEUS_API_SECRET, skipped otherwise)",
+    "live_tripadvisor: calls the real TripAdvisor API on RapidAPI (needs RAPIDAPI_KEY; uses monthly quota, skipped otherwise)",
+]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]

@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from app.core.phone import extract_phone
 from app.nlp.normalizer import TextNormalizer
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,7 @@ _MONTH_RE = rf"(?<!\w){_AR_PREFIX}(?P<month>{_MONTH_ALT})(?!\w)"
 _DAY = r"(?P<d>\d{1,2})(?:er|st|nd|rd|th)?"
 
 _RANGE_RE = re.compile(
-    rf"(?<!\w)(?:du|from|de)?\s*(?P<d1>\d{{1,2}})\s*(?:au|to|until|till|-|–|الى|ل)\s*(?P<d2>\d{{1,2}})\s+(?:de\s+|of\s+)?{_MONTH_RE}"
+    rf"(?<!\w)(?:du|from|de|mel|men)?\s*(?P<d1>\d{{1,2}})\s*(?:au|to|until|till|-|–|الى|الي|حتي|ل|lel|lil|hata|7ata)\s*(?P<d2>\d{{1,2}})\s+(?:de\s+|of\s+)?{_MONTH_RE}"
     rf"(?:\s+(?P<year>20\d{{2}}))?"
 )
 _ABS_NUMERIC_RE = re.compile(r"(?<!\d)(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<year>20\d{2})(?!\d)")
@@ -82,6 +83,7 @@ _TRAVELER_PATTERNS: list[tuple[re.Pattern[str], int | None]] = [
     (re.compile(rf"(?:famille|family|عيلة|3a2ila)\s+(?:de|of|من)\s+{_NUM}(?!\w)"), None),
     (re.compile(rf"(?<!\w)(?:pour|for|لـ|ل)\s+{_NUM}(?!\w){_NOT_TRAVELERS}"), None),
     (re.compile(r"(?<!\w)(?:couple|en amoureux|honeymoon|lune de miel|زوج|جوج)(?!\w)"), 2),
+    (re.compile(r"(?<!\w)(?:ل|لـ)?(?:شخصين|اثنين|نفرين|بنفرين)(?!\w)"), 2),  # the Arabic dual: "for two people"
     (re.compile(r"(?<!\w)(?:solo|seule?|alone|on my own|وحدي|wahdi|wehdi)(?!\w)"), 1),
 ]
 
@@ -134,6 +136,7 @@ class EntityResult:
     currencies: list[str] = field(default_factory=list)  # ISO codes in order of appearance
     origin: str | None = None  # flights only: departure place (slug, or "raw:Name" for non-catalogue places)
     flight_destination: str | None = None  # flights only: arrival place, same representation
+    phone: str | None = None  # E.164, e.g. +21699123456
 
 
 @dataclass(frozen=True)
@@ -202,6 +205,7 @@ class EntityExtractor:
         normalized = _NORM.normalize(text)
         if not normalized:
             return EntityResult()
+        phone, normalized = extract_phone(normalized)  # blanked out: its digits must not become a date, budget or traveller count
         folded = _fold(normalized)
         places = self._find_places(folded)
         spacy_entities = self._spacy_entities(normalized)
@@ -231,6 +235,7 @@ class EntityExtractor:
             budget=self._extract_budget(folded),
             raw_entities=spacy_entities,
             currencies=self._extract_currencies(folded),
+            phone=phone,
         )
 
     def extract_batch(

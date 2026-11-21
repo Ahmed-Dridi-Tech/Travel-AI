@@ -24,7 +24,7 @@ class TravelAIClient:
         self.base_url = base_url.rstrip("/")
         self.client = httpx.Client(timeout=timeout)
 
-    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+    def _send(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         try:
             response = self.client.request(method, f"{self.base_url}{path}", **kwargs)
         except httpx.TimeoutException as exc:
@@ -33,6 +33,10 @@ class TravelAIClient:
             raise APIError("connection", f"cannot reach the API ({type(exc).__name__})") from exc
         if response.status_code != 200:
             raise APIError("http", f"HTTP {response.status_code}", response.status_code)
+        return response
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        response = self._send(method, path, **kwargs)
         try:
             return response.json()
         except ValueError as exc:
@@ -45,6 +49,19 @@ class TravelAIClient:
     def get_history(self, session_id: str) -> list[dict[str, Any]]:
         """GET /api/v1/chat/{session_id}/history -> list of messages (oldest first)."""
         return self._request("GET", f"/api/v1/chat/{session_id}/history")["messages"]  # type: ignore[no-any-return]
+
+    def transcribe_audio(self, audio: bytes, filename: str = "recording.wav") -> dict[str, Any]:
+        """POST /api/v1/voice/transcribe -> {"text", "whisper_language"}. Slow the first time (model load)."""
+        files = {"file": (filename, audio, "audio/wav")}
+        return self._request("POST", "/api/v1/voice/transcribe", files=files, timeout=config.VOICE_TIMEOUT_SECONDS)  # type: ignore[no-any-return]
+
+    def synthesize_speech(self, text: str, language: str) -> bytes:
+        """POST /api/v1/voice/synthesize -> MP3 bytes."""
+        response = self._send(
+            "POST", "/api/v1/voice/synthesize", json={"text": text, "language": language},
+            timeout=config.VOICE_TIMEOUT_SECONDS,
+        )
+        return response.content
 
     def get_analytics(self, days: int = 7) -> dict[str, Any]:
         """GET /api/v1/analytics."""

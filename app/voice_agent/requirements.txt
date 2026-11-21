@@ -1,0 +1,6 @@
+# Image for LiveKit Cloud (`lk agent create app/voice_agent`). Only the voice glue runs there: the brain is Rihla's
+# API over HTTP (VOICE_BRAIN=http), so none of the NLP / database / Whisper stack is needed.
+livekit-agents[silero,deepgram,cartesia]==1.8.13
+httpx==0.28.1
+python-dotenv>=1.0
+gTTS==2.5.4

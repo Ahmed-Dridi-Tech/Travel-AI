@@ -65,10 +65,11 @@ class FakeExchange:
         return ExchangeResult(a, b, 3.4, datetime(2026, 11, 1, tzinfo=timezone.utc))
 
 
-def registry(weather: Any = None, exchange: Any = None, dests: Any = None, inq: Any = None) -> ToolRegistry:
+def registry(weather: Any = None, exchange: Any = None, dests: Any = None, inq: Any = None, flights: Any = None) -> ToolRegistry:
     return ToolRegistry(
         weather_provider=lambda: weather, exchange_provider=lambda: exchange,
         destinations=dests or FakeDestinations([dest()]), inquiries=inq or FakeInquiries(),
+        flight_provider=lambda: flights,  # never the real Amadeus, even when keys exist in .env
     )
 
 
@@ -96,8 +97,14 @@ async def test_weather_tool_real_service_and_period_note() -> None:
 
 async def test_weather_tool_non_tunisian_city_has_no_country_suffix() -> None:
     svc = FakeWeather()
+    await registry(weather=svc).execute("weather", EntityResult(destinations=["raw:Oslo"]), CONV, DB)
+    assert svc.calls == ["Oslo"] and svc.coords == (None, None)  # not in the catalogue: queried by name
+
+
+async def test_weather_tool_uses_catalogue_coordinates_for_international_cities() -> None:
+    svc = FakeWeather()
     await registry(weather=svc).execute("weather", EntityResult(destinations=["raw:Paris"]), CONV, DB)
-    assert svc.calls == ["Paris"] and svc.coords == (None, None)
+    assert svc.calls == ["Paris"] and svc.coords == (48.8566, 2.3522)
 
 
 @pytest.mark.parametrize(
@@ -134,8 +141,8 @@ async def test_destination_tool_known() -> None:
 
 
 async def test_destination_tool_unknown_place_and_suggestions() -> None:
-    r = await registry().execute("destination", EntityResult(destinations=["raw:Paris"]), CONV, DB)
-    assert not r.success and r.error == "destination_not_in_catalogue:Paris"
+    r = await registry().execute("destination", EntityResult(destinations=["raw:Oslo"]), CONV, DB)
+    assert not r.success and r.error == "destination_not_in_catalogue:Oslo"
     r = await registry().execute("destination", EntityResult(), CONV, DB)
     assert r.success and r.data["suggestions"][0]["name"] == "Djerba"
 
@@ -258,3 +265,104 @@ async def test_weather_description_language_follows_the_customer(language: str, 
     svc = FakeWeather()
     await registry(weather=svc).execute("weather", EntityResult(destinations=["djerba"]), CONV, DB, language=language)
     assert svc.lang == owm
+
+
+async def test_international_destination_is_resolved_from_the_nlp_key() -> None:
+    rome = dest("rome")
+    rome.description_fr = "Capitale de l'Italie."
+    reg = registry(dests=FakeDestinations([dest(), rome]))
+    r = await reg.execute("destination", EntityResult(destinations=["raw:Rome"]), CONV, DB)  # "Je veux aller à Rome"
+    assert r.success and r.data["slug"] == "rome" and r.data["description"] == "Capitale de l'Italie."
+    assert "7 nuits" in r.data["budget_basis"] and "vol" in r.data["budget_basis"]
+    tunisian = await reg.execute("destination", EntityResult(destinations=["djerba"]), CONV, DB)
+    assert "3 nuits" in tunisian.data["budget_basis"]
+
+
+@pytest.mark.parametrize(("key", "slug"), [("raw:Londres", "london"), ("raw:New York", "new-york"), ("raw:Athènes", "athens"), ("djerba", "djerba")])
+def test_resolve_destination(key: str, slug: str) -> None:
+    from app.agent.tool_registry import resolve_destination
+
+    assert resolve_destination(key) == slug
+
+
+@pytest.mark.parametrize("key", ["raw:Oslo", "raw:Marseille", "raw:"])  # Marseille is recognised but has no catalogue record
+def test_resolve_destination_unknown(key: str) -> None:
+    from app.agent.tool_registry import resolve_destination
+
+    assert resolve_destination(key) is None
+
+
+# ------------------------------------------------------------------ flight search (Amadeus)
+class FakeFlights:
+    def __init__(self, offers: list[Any] | None = None, error: Exception | None = None) -> None:
+        self.offers, self.error, self.calls = offers if offers is not None else [], error, []
+
+    async def search_flights(self, origin: str, destination: str, departure_date: str, adults: int = 1, max_results: int = 3) -> Any:
+        self.calls.append((origin, destination, departure_date, adults))
+        if self.error:
+            raise self.error
+        return SimpleNamespace(offers=self.offers)
+
+
+def _offer(n: int = 1) -> Any:
+    from app.integrations.amadeus import FlightOffer
+
+    return FlightOffer("TU", "TUNISAIR", f"TU75{n}", "2099-12-20T07:30:00", "2099-12-20T10:45:00", "PT3H15M", 0, 850.0 - n, "TND")
+
+
+def _flight_entities(**extra: Any) -> EntityResult:
+    from app.nlp.entity_extractor import DateEntity
+
+    base: dict[str, Any] = dict(
+        destinations=["tunis", "raw:Paris"], origin="tunis", flight_destination="raw:Paris", travelers=2,
+        dates=[DateEntity("20 décembre 2099", "2099-12-20", "absolute")],
+    )
+    return EntityResult(**{**base, **extra})
+
+
+async def test_flight_inquiry_includes_real_options_and_still_stores_the_inquiry() -> None:
+    inq, flights = FakeInquiries(), FakeFlights([_offer(1), _offer(2), _offer(3)])
+    r = await registry(inq=inq, flights=flights).execute("flight_inquiry", _flight_entities(), CONV, DB, message="vol Tunis Paris 20 décembre 2 personnes")
+    assert flights.calls == [("TUN", "CDG", "2099-12-20", 2)]
+    assert r.data["flight_search"] == "results" and len(r.data["flight_options"]) == 3
+    assert r.data["flight_options"][0] == {
+        "airline": "TUNISAIR", "flight": "TU751", "departure": "07:30", "arrival": "10:45", "duration": "3h15",
+        "stops": 0, "price": 849, "currency": "TND", "cabin": "ECONOMY",
+    }
+    assert r.data["price_basis"] == "total price for all 2 traveler(s) together"  # the LLM must not call it per person
+    assert "3 options found" in r.data["message"] and r.data["reference"] and r.data["destination"] == "Tunis → Paris"
+    assert inq.created[0]["destination"] == "Tunis → Paris"  # the human advisor still follows up
+
+
+async def test_flight_search_failure_does_not_break_the_inquiry() -> None:
+    inq = FakeInquiries()
+    r = await registry(inq=inq, flights=FakeFlights(error=RuntimeError("amadeus down"))).execute(
+        "flight_inquiry", _flight_entities(), CONV, DB, message="vol")
+    assert r.success and "flight_options" not in r.data and len(inq.created) == 1
+
+
+async def test_flight_search_reports_no_results() -> None:
+    r = await registry(flights=FakeFlights([])).execute("flight_inquiry", _flight_entities(), CONV, DB, message="vol")
+    assert r.data["flight_search"] == "no_results" and "flight_options" not in r.data
+
+
+@pytest.mark.parametrize(
+    "entities",
+    [
+        _flight_entities(dates=[]),  # no departure date
+        _flight_entities(dates=[DateEntity("1 janvier 2020", "2020-01-01", "absolute")]),  # in the past
+        _flight_entities(origin=None),  # no origin: nothing is assumed
+        _flight_entities(flight_destination="raw:Oslo"),  # no airport code for that place
+        _flight_entities(origin="raw:Paris"),  # same airport on both ends
+    ],
+)
+async def test_flight_search_is_skipped_without_a_usable_route_and_date(entities: EntityResult) -> None:
+    flights = FakeFlights([_offer()])
+    r = await registry(flights=flights).execute("flight_inquiry", entities, CONV, DB, message="vol")
+    assert flights.calls == [] and "flight_options" not in r.data and r.success
+
+
+async def test_hotel_inquiry_never_searches_flights() -> None:
+    flights = FakeFlights([_offer()])
+    await registry(flights=flights).execute("hotel_inquiry", _flight_entities(), CONV, DB, message="hotel")
+    assert flights.calls == []

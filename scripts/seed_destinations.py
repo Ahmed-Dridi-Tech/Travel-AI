@@ -25,15 +25,15 @@ def to_row(entry: dict, descriptions: dict | None = None) -> dict:  # type: igno
     Destinations without a curated description keep the column untouched: the assistant may only
     state facts that were written into the catalogue."""
     latin = next(n for n in entry["names"] if not _ARABIC.search(n))
-    arabic = next(n for n in entry["names"] if _ARABIC.search(n))
+    arabic = next((n for n in entry["names"] if _ARABIC.search(n)), None)  # Bali: the Arabic word is a common phrase, so not an alias
     name = latin.title()
     texts = (descriptions or {}).get(entry["slug"], {})
     return {
         **{k: texts[k] for k in ("description_fr", "description_en") if texts.get(k)},
         "slug": entry["slug"],
-        "name_fr": name,
-        "name_en": name,
-        "name_ar": arabic,
+        "name_fr": entry.get("name_fr", name),  # international entries carry their own FR/EN/AR names
+        "name_en": entry.get("name_en", name),
+        "name_ar": entry.get("name_ar") or arabic,
         "region": entry["region"],
         "tags": entry["tags"],
         "best_months": entry["best_months"],
@@ -42,8 +42,14 @@ def to_row(entry: dict, descriptions: dict | None = None) -> dict:  # type: igno
     }
 
 
+def catalogue_entries(destinations: list[dict]) -> list[dict]:  # type: ignore[type-arg]
+    """Tunisian and international entries that carry catalogue data. Recognition-only places (e.g. Marseille:
+    names but no region/tags) stay in the gazetteer for the NLP and are not stored as destinations."""
+    return [e for e in destinations if all(k in e for k in ("region", "tags", "best_months"))]
+
+
 async def main() -> int:
-    entries = [e for e in json.loads(GAZETTEER.read_text(encoding="utf-8"))["destinations"] if e.get("tunisian", True)]
+    entries = catalogue_entries(json.loads(GAZETTEER.read_text(encoding="utf-8"))["destinations"])
     descriptions = json.loads(DESCRIPTIONS.read_text(encoding="utf-8")) if DESCRIPTIONS.exists() else {}
     created = updated = 0
     async with AsyncSessionLocal() as db:
@@ -58,7 +64,9 @@ async def main() -> int:
                 updated += 1
         await db.commit()
     await engine.dispose()
-    print(f"Destinations: {created} created, {updated} updated ({len(entries)} total, {len(descriptions)} with descriptions)")
+    international = sum(1 for e in entries if not e.get("tunisian", True))
+    print(f"{len(entries)} destinations loaded ({len(entries) - international} Tunisian + {international} international; "
+          f"{created} created, {updated} updated, {len(descriptions)} with descriptions)")
     return 0
 
 

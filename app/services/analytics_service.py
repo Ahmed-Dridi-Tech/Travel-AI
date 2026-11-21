@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import Date, cast, distinct, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database.models import Conversation, Inquiry, Message, RoleEnum
+from app.database.models import Conversation, Inquiry, InquiryStatusEnum, Message, RoleEnum
 from app.schemas.analytics import (
     AnalyticsResponse,
     ConversationRow,
@@ -58,6 +58,9 @@ class AnalyticsService:
         return AnalyticsResponse(
             period_days=days,
             generated_at=now,
+            pending_approvals=await self._scalar(
+                db, select(func.count()).select_from(Inquiry).where(Inquiry.status == InquiryStatusEnum.PENDING_APPROVAL)
+            ),
             summary=Summary(
                 total_conversations=total_conversations,
                 total_messages=total_messages,

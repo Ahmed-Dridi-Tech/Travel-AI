@@ -1,0 +1,164 @@
+/** Typed client for the Rihla FastAPI backend (chat) and the dashboard proxy (analytics). */
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export type LanguageCode = "fr" | "en" | "ar" | "tun_ar" | "tun_lat" | "unknown";
+
+export interface ChatResponse {
+  session_id: string;
+  message_id: string;
+  response: string;
+  language: LanguageCode;
+  is_tunisian: boolean;
+  intent: string;
+  is_out_of_domain: boolean;
+  destinations: string[];
+  processing_time_ms: number;
+  tool_used: string;
+  tool_success: boolean;
+  llm_tokens_used: number;
+  /** "pending_approval" when this turn recorded a flight/hotel request that a human still has to confirm. */
+  inquiry_status?: string | null;
+}
+
+export interface HistoryMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  intent: string | null;
+  confidence: number | null;
+  created_at: string;
+}
+
+export interface Inquiry {
+  id: string;
+  inquiry_type: string;
+  status: string;
+  destination: string | null;
+  origin: string | null;
+  departure_date: string | null;
+  return_date: string | null;
+  travelers: number | null;
+  budget: string | null;
+  language: string;
+  raw_message: string;
+  customer_phone: string | null;
+  agent_summary: string | null;
+  agent_recommendation: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  approval_notes: string | null;
+  created_at: string;
+}
+
+/** What happened to the WhatsApp confirmation sent on approval (the approval never depends on it). */
+export type WhatsAppResult = "sent" | "failed" | "no_phone" | "not_configured";
+
+export interface ApproveResult extends Inquiry {
+  whatsapp: WhatsAppResult;
+}
+
+export interface Analytics {
+  period_days: number;
+  generated_at: string;
+  pending_approvals: number;
+  summary: {
+    total_conversations: number;
+    total_messages: number;
+    automation_rate: number;
+    avg_messages_per_conversation: number;
+  };
+  conversations_by_day: { date: string; count: number }[];
+  language_distribution: { language: string; count: number }[];
+  intent_distribution: { intent: string; count: number }[];
+  recent_inquiries: {
+    id: string;
+    inquiry_type: string;
+    destination: string | null;
+    raw_message: string;
+    created_at: string;
+    status: string;
+  }[];
+  recent_conversations: {
+    session_id: string;
+    language: string;
+    message_count: number;
+    first_message: string;
+    created_at: string;
+  }[];
+}
+
+/** kind: 'network' (API unreachable), 'timeout', 'unauthorized' (wrong dashboard password), 'conflict' (already decided) or 'http'. */
+export class ApiError extends Error {
+  constructor(
+    public kind: "network" | "timeout" | "unauthorized" | "conflict" | "http",
+    public status?: number,
+  ) {
+    super(`${kind}${status ? ` ${status}` : ""}`);
+  }
+}
+
+async function request<T>(url: string, init: RequestInit = {}, timeoutMs = 45_000): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
+    if (res.status === 401) throw new ApiError("unauthorized", 401);
+    if (res.status === 409) throw new ApiError("conflict", 409);
+    if (!res.ok) throw new ApiError("http", res.status);
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    if (err instanceof DOMException && err.name === "AbortError") throw new ApiError("timeout");
+    throw new ApiError("network");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const rihlaApi = {
+  sendMessage: (sessionId: string, message: string) =>
+    request<ChatResponse>(`${API_URL}/api/v1/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, message }),
+    }),
+
+  getHistory: (sessionId: string) =>
+    request<{ session_id: string; messages: HistoryMessage[] }>(
+      `${API_URL}/api/v1/chat/${encodeURIComponent(sessionId)}/history`,
+    ),
+
+  /** Goes through this app's own /api/analytics route: the password and the analytics key stay on the server. */
+  getAnalytics: (password: string, days = 7) =>
+    request<Analytics>(`/api/analytics?days=${days}`, { headers: { "x-dashboard-password": password } }),
+
+  /** Inquiries waiting for a human decision, newest first (dashboard proxy: password in, API key stays server-side). */
+  listPendingApprovals: (password: string, limit = 20) =>
+    request<Inquiry[]>(`/api/inquiries?status=pending_approval&limit=${limit}`, { headers: { "x-dashboard-password": password } }),
+
+  pendingCount: (password: string) =>
+    request<{ pending_approvals: number }>("/api/inquiries/pending-count", { headers: { "x-dashboard-password": password } }),
+
+  /** `phone` (approve only): the customer's WhatsApp number, completed or corrected by the agent. */
+  decideInquiry: <A extends "approve" | "reject">(password: string, id: string, action: A, notes: string, by: string, phone = "") =>
+    request<A extends "approve" ? ApproveResult : Inquiry>(`/api/inquiries/${id}/${action}`, {
+      method: "PATCH",
+      headers: { "x-dashboard-password": password, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        notes: notes || null,
+        approved_by: by || null,
+        ...(action === "approve" ? { customer_phone: phone.trim() || null } : {}),
+      }),
+    }),
+
+  /** Adds notes without deciding (the status stays pending_approval). */
+  addInquiryNotes: (password: string, id: string, notes: string) =>
+    request<Inquiry>(`/api/inquiries/${id}/status`, {
+      method: "PATCH",
+      headers: { "x-dashboard-password": password, "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "pending_approval", notes }),
+    }),
+
+  healthCheck: () => request<{ status: string; db: string }>(`${API_URL}/health`, {}, 8_000),
+};

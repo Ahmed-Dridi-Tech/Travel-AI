@@ -47,6 +47,13 @@ _T: dict[str, dict[str, str]] = {
         "dest_budget": " Budget indicatif : environ {budget} TND pour 3 nuits à deux personnes.",
         "kind_flight": "de vol", "kind_hotel": "d'hôtel",
         "recorded": "J'ai enregistré votre demande {kind} (réf. {ref}). Un conseiller vous rappellera.",
+        "flights_intro": "J'ai trouvé {n} vol(s) {route} le {date} (prix total pour {pax} voyageur(s)) :", "direct": "direct",
+        "hotels_intro": "J'ai trouvé {n} hôtel(s) à {city} du {ci} au {co} ({nights} nuit(s), {guests} pers.). Prix totaux pour le séjour :",
+        "hotel_line": "{i}. {hotel} — {night} {cur}/nuit, total {total} {cur} — {room} — petit-déjeuner : {bf} — annulation : {cancel}",
+        "bf_yes": "oui", "bf_no": "non", "bf_unknown": "non précisé", "cancel_unknown": "non précisée",
+        "hotels_outro": "Quelle option souhaitez-vous ? Répondez par son numéro.",
+        "hotel_chosen": "Votre choix : {hotel}, du {ci} au {co}, total {total} {cur}. J'ai enregistré votre demande (réf. {ref}) ; un conseiller vous contactera pour la confirmer.",
+        "stops": "{n} escale(s)", "flights_outro": "Un conseiller de l'agence va confirmer la disponibilité et finaliser votre réservation.",
         "refine": " Pour l'affiner, pouvez-vous préciser : {field} ?",
         "need_details": "Pour votre demande {kind}, pouvez-vous préciser : {fields} ?",
         "f_destination": "la destination", "f_origin": "la ville de départ", "f_dates": "les dates", "f_travelers": "le nombre de voyageurs",
@@ -74,6 +81,13 @@ _T: dict[str, dict[str, str]] = {
         "dest_budget": " Indicative budget: about {budget} TND for 3 nights for two.",
         "kind_flight": "flight", "kind_hotel": "hotel",
         "recorded": "I've recorded your {kind} request (ref. {ref}). An advisor will call you back.",
+        "flights_intro": "I found {n} flight(s) {route} on {date} (total price for {pax} traveller(s)):", "direct": "direct",
+        "hotels_intro": "I found {n} hotel(s) in {city} from {ci} to {co} ({nights} night(s), {guests} guest(s)). Total prices for the stay:",
+        "hotel_line": "{i}. {hotel} — {night} {cur}/night, total {total} {cur} — {room} — breakfast: {bf} — cancellation: {cancel}",
+        "bf_yes": "yes", "bf_no": "no", "bf_unknown": "not specified", "cancel_unknown": "not specified",
+        "hotels_outro": "Which option would you like? Reply with its number.",
+        "hotel_chosen": "Your choice: {hotel}, {ci} to {co}, total {total} {cur}. I've recorded your request (ref. {ref}); an advisor will contact you to confirm it.",
+        "stops": "{n} stop(s)", "flights_outro": "An advisor from the agency will confirm availability and finalise your booking.",
         "refine": " To refine it, could you tell me {field}?",
         "need_details": "For your {kind} request, could you tell me {fields}?",
         "f_destination": "the destination", "f_origin": "the departure city", "f_dates": "the dates", "f_travelers": "the number of travellers",
@@ -101,6 +115,13 @@ _T: dict[str, dict[str, str]] = {
         "dest_budget": " ميزانية تقريبية: حوالي {budget} دينار لـ 3 ليالٍ لشخصين.",
         "kind_flight": "رحلة طيران", "kind_hotel": "فندق",
         "recorded": "سجّلت طلبك ({kind}) (المرجع {ref}). سيتصل بك مستشار.",
+        "flights_intro": "وجدت {n} رحلة {route} بتاريخ {date} (السعر الإجمالي لـ {pax} مسافر):", "direct": "مباشرة",
+        "hotels_intro": "وجدت {n} فندق في {city} من {ci} إلى {co} ({nights} ليلة، {guests} أشخاص). الأسعار الإجمالية للإقامة:",
+        "hotel_line": "{i}. {hotel} — {night} {cur}/ليلة، المجموع {total} {cur} — {room} — الفطور: {bf} — الإلغاء: {cancel}",
+        "bf_yes": "نعم", "bf_no": "لا", "bf_unknown": "غير محدد", "cancel_unknown": "غير محدد",
+        "hotels_outro": "أي عرض تفضل؟ أجب برقمه.",
+        "hotel_chosen": "اخترت: {hotel}، من {ci} إلى {co}، المجموع {total} {cur}. سجّلت طلبك (المرجع {ref}) وسيتصل بك مستشار لتأكيده.",
+        "stops": "{n} توقف", "flights_outro": "سيؤكد مستشار الوكالة التوفر ويُتمّ الحجز.",
         "refine": " لتحسين الطلب، هل يمكنك تحديد: {field}؟",
         "need_details": "لطلبك ({kind})، هل يمكنك تحديد: {fields}؟",
         "f_destination": "الوجهة", "f_origin": "مدينة المغادرة", "f_dates": "التواريخ", "f_travelers": "عدد المسافرين",
@@ -235,7 +256,25 @@ class MockLLMProvider(BaseLLMProvider):
 
         if d.get("status") == "need_details":
             return t["need_details"].format(kind=kind, fields=", ".join(label(f) for f in d["missing_fields"]))
+        if d.get("hotel_options"):
+            lines = [t["hotels_intro"].format(n=len(d["hotel_options"]), city=d.get("destination", ""), ci=d["check_in"], co=d["check_out"],
+                                              nights=d["nights"], guests=d["guests"])]
+            for o in d["hotel_options"]:
+                breakfast = {True: t["bf_yes"], False: t["bf_no"], None: t["bf_unknown"]}[o.get("breakfast")]
+                room = " ".join(x for x in (o.get("room"), o.get("bed")) if x) or "-"
+                lines.append(t["hotel_line"].format(i=o["n"], hotel=o["hotel"], night=o["price_night"], total=o["total"], cur=o["currency"],
+                                                    room=room, bf=breakfast, cancel=o.get("cancellation") or t["cancel_unknown"]))
+            return "\n".join([*lines, t["hotels_outro"]])
+        if d.get("chosen_hotel"):
+            c = d["chosen_hotel"]
+            return t["hotel_chosen"].format(hotel=c["hotel"], ci=c["check_in"], co=c["check_out"], total=c["total"], cur=c["currency"], ref=d["reference"])
         out = t["recorded"].format(kind=kind, ref=d["reference"])
+        if d.get("flight_options"):
+            lines = [t["flights_intro"].format(n=len(d["flight_options"]), route=d.get("destination") or "", date=d.get("departure_date", ""), pax=d.get("travelers") or 1)]
+            for i, o in enumerate(d["flight_options"], 1):
+                stops = t["direct"] if not o["stops"] else t["stops"].format(n=o["stops"]) + (f" ({', '.join(o['via'])})" if o.get("via") else "")
+                lines.append(f"{i}. {o['airline']} {o['flight']} — {o['departure']} → {o['arrival']} ({stops}, {o['duration']}) — {o['price']} {o['currency']}")
+            return "\n".join([out, *lines, t["flights_outro"]])
         if d.get("missing_fields"):
             out += t["refine"].format(field=label(d["missing_fields"][0]))
         return out

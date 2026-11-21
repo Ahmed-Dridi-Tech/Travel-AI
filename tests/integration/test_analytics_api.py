@@ -33,7 +33,7 @@ async def test_analytics_endpoint_returns_200(client: httpx.AsyncClient) -> None
 async def test_analytics_structure(client: httpx.AsyncClient) -> None:
     body = (await client.get("/api/v1/analytics")).json()
     assert set(body) == {
-        "period_days", "generated_at", "summary", "conversations_by_day", "language_distribution",
+        "period_days", "generated_at", "pending_approvals", "summary", "conversations_by_day", "language_distribution",
         "intent_distribution", "recent_inquiries", "recent_conversations",
     }
     assert set(body["summary"]) == {"total_conversations", "total_messages", "automation_rate", "avg_messages_per_conversation"}
@@ -69,7 +69,7 @@ async def test_analytics_with_data(client: httpx.AsyncClient, db_session: AsyncS
 async def test_analytics_open_when_no_key_configured(client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.config import get_settings
 
-    monkeypatch.delenv("ANALYTICS_API_KEY", raising=False)
+    monkeypatch.setenv("ANALYTICS_API_KEY", "")  # "no key configured", even if the developer's .env has one
     get_settings.cache_clear()
     try:
         assert (await client.get("/api/v1/analytics")).status_code == 200

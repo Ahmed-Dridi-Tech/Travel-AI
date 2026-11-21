@@ -15,9 +15,12 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.faq import find_faq, list_topics
-from app.database.models import InquiryTypeEnum
+from app.agent.hotels import offer_recommendation, offer_summary
+from app.database.models import InquiryStatusEnum, InquiryTypeEnum
 from app.database.repositories import destination_repo, inquiry_repo
+from app.integrations.amadeus import AmadeusService, fold_name, get_amadeus_service, iata_code
 from app.integrations.exchange import ExchangeService, get_exchange_service
+from app.integrations.tripadvisor import get_tripadvisor_service
 from app.integrations.weather import CityNotFoundError, WeatherService, get_weather_service
 from app.nlp.entity_extractor import EntityResult
 
@@ -26,6 +29,7 @@ logger = logging.getLogger(__name__)
 DEMO_NOTE = "demo_data_no_api_key"
 FORECAST_PERIODS = frozenset({"tomorrow", "day_after_tomorrow", "this_week", "this_weekend"})  # inside the 5-day forecast
 DEMO_EUR_TND_RATE = 3.35
+MAX_COMPARED = 2  # destinations compared in one reply; keeps the tool data inside the prompt budget
 
 INTENT_TO_TOOL: dict[str, str | None] = {
     "weather": "get_weather",
@@ -48,6 +52,7 @@ class ToolResult:
     error: str | None = None
     tool_name: str = "none"
     execution_time_ms: float = 0.0
+    state: dict[str, Any] = field(default_factory=dict)  # kept in the session by the orchestrator, never shown to the LLM
 
 
 @lru_cache(maxsize=1)
@@ -62,8 +67,61 @@ def _coordinates() -> dict[str, tuple[float, float]]:
     return {e["slug"]: (e["lat"], e["lon"]) for e in entries if "lat" in e and "lon" in e}
 
 
+@lru_cache(maxsize=1)
+def _international_catalogue() -> tuple[dict[str, str], frozenset[str]]:
+    """(folded name or display -> slug, slugs) of the international places carried in the catalogue.
+    The NLP reports them as "raw:<Display>"; this maps them back to their destination record."""
+    path = Path(__file__).resolve().parents[2] / "data" / "destinations_gazetteer.json"
+    try:
+        entries = json.loads(path.read_text(encoding="utf-8"))["destinations"]
+    except (OSError, ValueError, KeyError):
+        return {}, frozenset()
+    carried = [e for e in entries if e.get("tunisian", True) is False and "region" in e]  # recognition-only places have no record
+    aliases = {fold_name(n): e["slug"] for e in carried for n in (*e["names"], e.get("display") or e["names"][0])}
+    return aliases, frozenset(e["slug"] for e in carried)
+
+
+def resolve_destination(key: str) -> str | None:
+    """Catalogue slug for an entity key: slugs as-is, "raw:Rome" -> "rome" when Rome is carried, else None."""
+    if not key.startswith("raw:"):
+        return key
+    return _international_catalogue()[0].get(fold_name(key))
+
+
 def _clean(name: str) -> str:
     return name.removeprefix("raw:").replace("-", " ").title()
+
+
+def _agent_summary(
+    is_flight: bool, destination: str | None, departure: date | None, return_date: date | None,
+    travelers: int | None, budget: str | None,
+) -> str:
+    """What the agent collected, for the human who approves: only facts from the conversation, gaps stated as such."""
+    place = destination or "(destination à préciser)"
+    what = f"un vol {place}" if is_flight else f"un hôtel à {place}" if destination else f"un hôtel {place}"
+    if departure and return_date:
+        dates = f"{departure.isoformat()}–{return_date.isoformat()}"
+    else:
+        dates = departure.isoformat() if departure else "dates à préciser"
+    pax = f"{travelers} pers." if travelers else "voyageurs à préciser"
+    return f"Client demande {what}, {dates}, {pax}, budget : {budget or 'non précisé'}"
+
+
+def _recommendation(flight_data: dict[str, Any], travelers: int | None) -> str | None:
+    """The cheapest real Amadeus option, e.g. "TU752 (TUNISAIR) · 07:30→10:45 · 850 TND"; None without a flight search."""
+    options = flight_data.get("flight_options")
+    if not options:
+        return None
+    best = min(options, key=lambda o: o["price"])
+    text = f"{best['flight']} ({best['airline']}) · {best['departure']}→{best['arrival']} · {best['price']} {best['currency']}"
+    return text + (f" au total pour {travelers} pers." if travelers and travelers > 1 else "")
+
+
+def _budget_in_dinars(entities: EntityResult) -> float | None:
+    """The customer's budget as a number of dinars, or None (no budget, a qualitative one like "pas cher", or another currency)."""
+    text = entities.budget or ""
+    in_dinars = "TND" in entities.currencies or bool(re.search(r"(tnd|dt|dinars?)", text.lower()))
+    return _parse_amount(text) if in_dinars else None
 
 
 def _parse_amount(text: str | None) -> float | None:
@@ -92,9 +150,13 @@ class ToolRegistry:
         exchange_provider: Callable[[], ExchangeService | None] = get_exchange_service,
         destinations: Any = destination_repo,
         inquiries: Any = inquiry_repo,
+        flight_provider: Callable[[], AmadeusService | None] = get_amadeus_service,
+        hotel_provider: Callable[[], Any] = get_tripadvisor_service,  # any source with search_hotels (TripAdvisor today)
     ) -> None:
         self._weather_provider = weather_provider
         self._exchange_provider = exchange_provider
+        self._flight_provider = flight_provider
+        self._hotel_provider = hotel_provider
         self._destinations = destinations
         self._inquiries = inquiries
 
@@ -142,7 +204,7 @@ class ToolRegistry:
         city = label if target.startswith("raw:") else f"{label},TN"
         wants_forecast = any(d.normalized in FORECAST_PERIODS for d in entities.dates)
         period = [d.raw for d in entities.dates if d.normalized != "today" and d.normalized not in FORECAST_PERIODS]
-        lat, lon = _coordinates().get(target, (None, None))
+        lat, lon = _coordinates().get(resolve_destination(target) or target, (None, None))
         owm_lang = {"en": "en", "ar": "ar", "tun_ar": "ar"}.get(language, "fr")  # descriptions in the customer's language
         service = self._weather_provider()
         if service is None:
@@ -210,7 +272,7 @@ class ToolRegistry:
         name = "get_destination_info"
         if db is None:
             return ToolResult(False, error="no_database", tool_name=name)
-        slugs = [d for d in entities.destinations if not d.startswith("raw:")]
+        slugs = [slug for slug in (resolve_destination(d) for d in entities.destinations) if slug]
         if not slugs:
             if entities.destinations:  # a place we do not carry
                 return ToolResult(False, error=f"destination_not_in_catalogue:{_clean(entities.destinations[0])}", tool_name=name)
@@ -218,14 +280,30 @@ class ToolRegistry:
             if not top:
                 return ToolResult(False, error="catalogue_empty", tool_name=name)
             return ToolResult(True, {"suggestions": [{"name": d.name_fr, "region": d.region, "tags": d.tags} for d in top]}, tool_name=name)
+        if len(slugs) >= 2:  # "laquelle pour une famille ?": hand the LLM every compared place, not just the first
+            found = [d for d in [await self._destinations.get_by_slug(db, s) for s in slugs[:MAX_COMPARED]] if d and d.active]
+            if len(found) >= 2:
+                brief = [  # no long descriptions: both places must fit in the prompt's tool-data limit
+                    {k: v for k, v in self._destination_data(d, entities, language).items() if k not in ("description", "name_ar")}
+                    for d in found
+                ]
+                return ToolResult(True, {"compare": brief}, tool_name=name)
         dest = await self._destinations.get_by_slug(db, slugs[0])
         if dest is None or not dest.active:
             return ToolResult(False, error=f"destination_not_in_catalogue:{_clean(slugs[0])}", tool_name=name)
+        return ToolResult(True, self._destination_data(dest, entities, language), tool_name=name)
+
+    @staticmethod
+    def _destination_data(dest: Any, entities: EntityResult, language: str) -> dict[str, Any]:
         data: dict[str, Any] = {
             "slug": dest.slug, "name": dest.name_fr, "name_ar": dest.name_ar, "region": dest.region,
             "tags": list(dest.tags), "best_months": list(dest.best_months),
             "avg_budget_tnd": dest.avg_budget_tnd,
-            "budget_basis": "estimation indicative, 3 nuits pour 2 personnes",
+            "budget_basis": (
+                "estimation indicative par personne, vol depuis Tunis + hôtel pour 7 nuits"
+                if dest.slug in _international_catalogue()[1]
+                else "estimation indicative, 3 nuits pour 2 personnes"
+            ),
         }
         description = (dest.description_en if language == "en" else None) or dest.description_fr
         if description:
@@ -234,7 +312,7 @@ class ToolRegistry:
         if months:
             data["requested_months"] = months
             data["requested_month_is_recommended"] = all(m in dest.best_months for m in months)
-        return ToolResult(True, data, tool_name=name)
+        return data
 
     # ------------------------------------------------------------------ inquiries
     async def _submit_inquiry(
@@ -279,8 +357,15 @@ class ToolRegistry:
             if not present
         ]
         base = {"inquiry_type": kind.value, "missing_fields": missing}
+        hotel_extra: dict[str, Any] = {}
+        if kind == InquiryTypeEnum.HOTEL:
+            outcome = await self._hotel_search(entities, tool_name)
+            if isinstance(outcome, ToolResult):
+                return outcome  # offers to choose from, or one more question: nothing is recorded yet
+            hotel_extra = outcome  # {} or a note ("no_results"): the inquiry is recorded for an advisor as before
         if not (destination or entities.dates or entities.travelers):
             return ToolResult(True, {**base, "status": "need_details"}, tool_name=tool_name)
+        flight_data = await self._search_flights(entities, departure) if is_flight else {}  # searched first: the best option goes on the inquiry
         inquiry = await self._inquiries.create(
             db,
             conversation_id=uuid.UUID(conversation_id),
@@ -292,14 +377,182 @@ class ToolRegistry:
             budget=entities.budget,
             language=language,
             raw_message=message,
+            customer_phone=entities.phone,
+            status=InquiryStatusEnum.PENDING_APPROVAL,  # the agent only collects; a human confirms on the dashboard
+            agent_summary=_agent_summary(is_flight, destination, departure, return_date, entities.travelers, entities.budget),
+            agent_recommendation=_recommendation(flight_data, entities.travelers),
         )
         data = {
-            **base, "status": "recorded", "inquiry_id": str(inquiry.id),
-            "reference": str(inquiry.id)[:8].upper(), "destination": destination,
+            **base, "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,
+            "inquiry_id": str(inquiry.id), "reference": str(inquiry.id)[:8].upper(), "destination": destination,
             "dates": [d.raw for d in entities.dates], "travelers": entities.travelers,
-            "budget": entities.budget, "next_step": "advisor_callback",
+            "budget": entities.budget, "next_step": "advisor_callback", **flight_data, **hotel_extra,
         }
         return ToolResult(True, data, tool_name=tool_name)
+
+    # ------------------------------------------------------------------ hotels (TripAdvisor)
+    @staticmethod
+    def _stay(entities: EntityResult) -> tuple[date | None, date | None]:
+        for d in entities.dates:
+            if d.type == "range" and "/" in d.normalized:
+                try:
+                    first, _, second = d.normalized.partition("/")
+                    return date.fromisoformat(first), date.fromisoformat(second)
+                except ValueError:
+                    return None, None
+        return None, None
+
+    @staticmethod
+    def _search_name(key: str) -> str:
+        """Name to look a city up with: catalogue slugs are English city names ("new-york" -> "new york")."""
+        slug = resolve_destination(key)
+        return (slug or key.removeprefix("raw:")).replace("-", " ")
+
+    async def _hotel_search(self, entities: EntityResult, tool_name: str) -> ToolResult | dict[str, Any]:
+        """Real hotel offers (TripAdvisor). Returns a ToolResult (offers to choose from, or one more question) or a dict
+        (possibly empty) meaning "no search happened or it found nothing: record the inquiry for an advisor"."""
+        service = self._hotel_provider()
+        if service is None or not entities.destinations:
+            return {}
+        label = _clean(entities.destinations[0])
+        check_in, check_out = self._stay(entities)
+        today = date.today()
+        missing = [
+            name for name, ok in (
+                ("dates", bool(check_in and check_out and check_in >= today and check_out > check_in)),
+                ("travelers", bool(entities.travelers)),
+            ) if not ok
+        ]
+        if missing:  # nothing is recorded until there is something to search (and then to choose)
+            return ToolResult(True, {"inquiry_type": "hotel", "status": "need_details", "missing_fields": missing, "destination": label,
+                                     "hotel_search": "needs_details"}, tool_name=tool_name)
+        assert check_in and check_out and entities.travelers
+        try:
+            found = await service.search_hotels(self._search_name(entities.destinations[0]), check_in.isoformat(), check_out.isoformat(),
+                                                adults=entities.travelers, max_results=5)
+        except Exception as exc:  # noqa: BLE001 - any source error: the advisor still follows up
+            logger.warning("Hotel search in %s failed: %s", label, type(exc).__name__)
+            return {}
+        if not found.offers:
+            return {"hotel_search": "no_results", "check_in": check_in.isoformat(), "check_out": check_out.isoformat()}
+        offers = found.offers
+        budget = _budget_in_dinars(entities)
+        within = [o for o in offers if budget is not None and o.currency == "TND" and o.total_price <= budget]
+        if budget is not None and within:
+            offers = within + [o for o in offers if o not in within]  # what fits the budget first; the rest stays visible
+        state = [{**o.to_state(i), "city": label} for i, o in enumerate(offers, 1)]  # the display name, for the inquiry later
+        data: dict[str, Any] = {
+            "inquiry_type": "hotel", "status": "options", "hotel_search": "results", "destination": label,
+            "check_in": found.check_in, "check_out": found.check_out, "nights": found.nights, "guests": found.guests,
+            "price_basis": getattr(service, "price_basis", "total for the whole stay and party; price_night = total / nights"),
+            "hotel_options": [o.to_llm_dict(i) for i, o in enumerate(offers, 1)],
+        }
+        if budget is not None:
+            data["budget"] = entities.budget
+            data["within_budget"] = len(within)
+        return ToolResult(True, data, tool_name=tool_name, state={"hotel_offers": state})
+
+    async def confirm_hotel_choice(
+        self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None, message: str, language: str,
+    ) -> ToolResult:
+        """The customer picked one of the offers shown: re-price it, then record the inquiry with that exact stay.
+        Never raises (same contract as `execute`)."""
+        tool_name = "submit_hotel_inquiry"
+        started = time.perf_counter()
+        try:
+            result = await self._record_hotel_choice(chosen, entities, conversation_id, db, message, language, tool_name)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Recording the chosen hotel failed")
+            result = ToolResult(False, error=f"{type(exc).__name__}: {exc}", tool_name=tool_name)
+        result.execution_time_ms = (time.perf_counter() - started) * 1000
+        return result
+
+    async def _record_hotel_choice(
+        self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None,
+        message: str, language: str, tool_name: str,
+    ) -> ToolResult:
+        if db is None:
+            return ToolResult(False, error="no_database", tool_name=tool_name)
+        offer, verified, price_changed = dict(chosen), False, None
+        service = self._hotel_provider()
+        describe = getattr(service, "describe_offer", None)  # the hotel's own details (amenities, breakfast, contacts)
+        if describe is not None:
+            try:
+                offer = await describe(offer)
+            except Exception as exc:  # noqa: BLE001 - the choice is recorded with what the list already showed
+                logger.warning("Could not complete the chosen hotel: %s", type(exc).__name__)
+        reprice = getattr(service, "get_hotel_offer", None)  # a source that cannot re-price leaves the price indicative (unverified)
+        if reprice is not None:
+            try:
+                fresh = await reprice(chosen["offer_id"])
+            except Exception as exc:  # noqa: BLE001 - cannot re-check: record the choice, flagged as unverified
+                logger.warning("Could not re-price hotel offer: %s", type(exc).__name__)
+            else:
+                if fresh is None or (fresh.check_in, fresh.check_out) != (chosen["check_in"], chosen["check_out"]):
+                    # rooms sell out and prices move: never record a stale offer as if it were bookable (and an offer that
+                    # now carries other dates is not the stay the customer was shown)
+                    return ToolResult(False, error="offer_expired", tool_name=tool_name)
+                verified = True
+                if round(fresh.total_price) != round(chosen["total_price"]) or fresh.currency != chosen["currency"]:
+                    price_changed = {"from": round(chosen["total_price"]), "to": round(fresh.total_price), "currency": fresh.currency}
+                offer = {**fresh.to_state(chosen.get("number", 0)), "number": chosen.get("number")}
+        city = chosen.get("city") or (_clean(entities.destinations[0]) if entities.destinations else chosen.get("city_code", ""))
+        check_in, check_out = date.fromisoformat(offer["check_in"]), date.fromisoformat(offer["check_out"])
+        inquiry = await self._inquiries.create(
+            db,
+            conversation_id=uuid.UUID(conversation_id),
+            inquiry_type=InquiryTypeEnum.HOTEL,
+            destination=f"{offer['hotel_name']}, {city}"[:128],
+            departure_date=check_in,
+            return_date=check_out,
+            travelers=offer["guests"],
+            budget=entities.budget,
+            language=language,
+            raw_message=message,
+            customer_phone=entities.phone,
+            status=InquiryStatusEnum.PENDING_APPROVAL,  # the customer chose; a human still confirms with the hotel
+            agent_summary=offer_summary(offer, city) + ("" if verified else "\nAttention : prix non revérifié (indicatif, à confirmer avant toute réservation)."),
+            agent_recommendation=offer_recommendation(offer),
+        )
+        data: dict[str, Any] = {
+            "inquiry_type": "hotel", "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,
+            "inquiry_id": str(inquiry.id), "reference": str(inquiry.id)[:8].upper(), "next_step": "advisor_callback",
+            "destination": f"{offer['hotel_name']}, {city}", "travelers": offer["guests"], "verified": verified,
+            "chosen_hotel": {
+                "hotel": offer["hotel_name"], "check_in": offer["check_in"], "check_out": offer["check_out"], "nights": offer["nights"],
+                "guests": offer["guests"], "total": round(offer["total_price"]), "price_night": round(offer["price_per_night"]),
+                "currency": offer["currency"], "room": offer.get("room_type"), "breakfast": offer.get("breakfast_included"),
+                **{k: v for k, v in (("amenities", (offer.get("amenities") or [])[:6]), ("rating", offer.get("rating")), ("provider", offer.get("provider"))) if v},
+            },
+        }
+        if price_changed:
+            data["price_changed"] = price_changed
+        return ToolResult(True, data, tool_name=tool_name)
+
+    async def _search_flights(self, entities: EntityResult, departure: date | None) -> dict[str, Any]:
+        """Real flight options from Amadeus when the route and a future date are known; {} otherwise.
+        A search failure never affects the inquiry: the advisor still follows up."""
+        service = self._flight_provider()
+        if service is None or departure is None or departure < date.today():
+            return {}
+        origin, target = iata_code(entities.origin or ""), iata_code(entities.flight_destination or "")
+        if not origin or not target or origin == target:
+            return {}
+        adults = entities.travelers or 1
+        try:
+            result = await service.search_flights(origin, target, departure.isoformat(), adults=adults)
+        except Exception as exc:  # noqa: BLE001 - AmadeusServiceError or anything unexpected
+            logger.warning("Flight search %s-%s failed: %s", origin, target, type(exc).__name__)
+            return {}
+        if not result.offers:
+            return {"flight_search": "no_results", "departure_date": departure.isoformat()}
+        return {
+            "flight_search": "results",
+            "departure_date": departure.isoformat(),
+            "flight_options": [offer.to_llm_dict() for offer in result.offers],
+            "price_basis": f"total price for all {adults} traveler(s) together",  # Amadeus quotes the whole party, not per person
+            "message": f"{len(result.offers)} options found; an advisor will confirm availability and finalise the booking.",
+        }
 
     # ------------------------------------------------------------------ FAQ
     @staticmethod

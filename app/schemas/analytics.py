@@ -49,6 +49,7 @@ class ConversationRow(BaseModel):
 class AnalyticsResponse(BaseModel):
     period_days: int
     generated_at: datetime
+    pending_approvals: int  # inquiries waiting for a human decision (all time, not just this period)
     summary: Summary
     conversations_by_day: list[DayCount]
     language_distribution: list[LanguageCount]

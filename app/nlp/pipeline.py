@@ -37,6 +37,7 @@ class NLPResult:
     currencies: list[str] = field(default_factory=list)
     origin: str | None = None
     flight_destination: str | None = None
+    phone: str | None = None  # E.164, when the customer gave a number
 
     @property
     def entities(self) -> EntityResult:
@@ -49,6 +50,7 @@ class NLPResult:
             currencies=list(self.currencies),
             origin=self.origin,
             flight_destination=self.flight_destination,
+            phone=self.phone,
         )
 
 
@@ -129,6 +131,7 @@ class NLPPipeline:
             currencies=entities.currencies,
             origin=entities.origin,
             flight_destination=entities.flight_destination,
+            phone=entities.phone,
         )
 
 

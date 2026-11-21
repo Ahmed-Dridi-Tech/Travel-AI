@@ -13,9 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.orchestrator import get_agent_orchestrator
 from app.api.routes.analytics import router as analytics_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.inquiries import router as inquiries_router
+from app.api.routes.voice import router as voice_router
 from app.core.config import get_settings
 from app.database.session import engine, get_db, init_db
+from app.integrations.amadeus import get_amadeus_service
 from app.integrations.exchange import get_exchange_service
+from app.integrations.tripadvisor import get_tripadvisor_service
 from app.integrations.weather import get_weather_service
 
 logger = logging.getLogger(__name__)
@@ -36,7 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:  # noqa: BLE001 - missing models/keys must not stop the API from booting
         logger.exception("Agent failed to initialise; /api/v1/chat will fail until models/config are fixed")
     yield
-    for getter in (get_weather_service, get_exchange_service):
+    for getter in (get_weather_service, get_exchange_service, get_amadeus_service, get_tripadvisor_service):
         service = getter()
         if service is not None:
             await service.close()
@@ -56,12 +60,15 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
+        allow_origin_regex=settings.cors_origin_regex or None,
         allow_methods=["*"],
         allow_headers=["*"],
     )
 
     app.include_router(chat_router)
     app.include_router(analytics_router, prefix="/api/v1")
+    app.include_router(inquiries_router, prefix="/api/v1")
+    app.include_router(voice_router, prefix="/api/v1")
 
     @app.get("/health", tags=["system"])
     async def health(db: AsyncSession = Depends(get_db)) -> dict[str, str]:

@@ -21,7 +21,7 @@ INTENT_LABELS = {
 }
 
 INQUIRY_TYPE_LABELS = {"flight": "✈️ Vol", "hotel": "🏨 Hôtel", "package": "📦 Forfait", "other": "Autre"}
-INQUIRY_STATUS_LABELS = {"pending": "⏳ À traiter", "handled": "✅ Traitée", "closed": "🔒 Clôturée"}
+INQUIRY_STATUS_LABELS = {"pending_approval": "🔔 En attente", "approved": "✅ Approuvée", "rejected": "❌ Rejetée", "pending": "⏳ À traiter", "handled": "✅ Traitée", "closed": "🔒 Clôturée"}
 
 
 def language_label(code: str) -> str:

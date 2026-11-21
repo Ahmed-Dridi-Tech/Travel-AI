@@ -102,5 +102,6 @@ class MockNLPPipeline:
             currencies=entities.currencies,
             origin=entities.origin,
             flight_destination=entities.flight_destination,
+            phone=entities.phone,
         )
 

@@ -27,11 +27,35 @@ def test_top_ten_destinations_are_described_briefly() -> None:
             assert 1 <= text.count(". ") + 1 <= 3, (slug, key)
 
 
-def test_every_description_belongs_to_a_tunisian_catalogue_entry() -> None:
+def test_every_description_belongs_to_a_catalogue_entry() -> None:
     texts = json.loads((DATA / "destinations.json").read_text(encoding="utf-8"))
     gazetteer = json.loads((DATA / "destinations_gazetteer.json").read_text(encoding="utf-8"))["destinations"]
-    tunisian = {e["slug"] for e in gazetteer if e.get("tunisian", True)}
-    assert set(texts) <= tunisian
+    catalogue = {e["slug"] for e in load_seed_module().catalogue_entries(gazetteer)}
+    assert set(texts) <= catalogue
+
+
+def test_thirty_international_destinations_are_fully_described() -> None:
+    gazetteer = json.loads((DATA / "destinations_gazetteer.json").read_text(encoding="utf-8"))["destinations"]
+    texts = json.loads((DATA / "destinations.json").read_text(encoding="utf-8"))
+    carried = [e for e in load_seed_module().catalogue_entries(gazetteer) if e.get("tunisian", True) is False]
+    assert len(carried) == 30 and len(carried) + 25 == 55
+    allowed_tags = {"beach", "culture", "luxury", "budget", "family", "business", "nightlife", "nature"}
+    for e in carried:
+        slug = e["slug"]
+        assert slug == slug.lower() and " " not in slug, slug
+        assert all(e.get(k) for k in ("name_fr", "name_en", "name_ar", "region", "display", "lat", "lon")), slug
+        assert e["type"] in {"city", "beach", "cultural", "business"} and 2 <= len(e["tags"]) <= 4, slug
+        assert set(e["tags"]) <= allowed_tags and e["best_months"] and all(1 <= m <= 12 for m in e["best_months"]), slug
+        assert e["avg_budget_tnd"] > 0, slug
+        for key in ("description_fr", "description_en"):
+            text = texts[slug][key]
+            assert text.strip() and text.count(". ") + 1 <= 2, (slug, key)  # two sentences at most
+
+
+def test_recognition_only_places_are_not_seeded() -> None:
+    gazetteer = json.loads((DATA / "destinations_gazetteer.json").read_text(encoding="utf-8"))["destinations"]
+    slugs = {e["slug"] for e in load_seed_module().catalogue_entries(gazetteer)}
+    assert {"marseille", "lyon"}.isdisjoint(slugs) and len(slugs) == 55
 
 
 def test_gazetteer_has_25_tunisian_and_international_entries() -> None:
@@ -52,3 +76,10 @@ def test_to_row_merges_descriptions_only_when_present() -> None:
     without = seed.to_row(entry, {})
     assert "description_fr" not in without and "description_en" not in without  # existing DB text is never wiped
     assert without["name_fr"] == "Djerba" and without["name_ar"] == "جربة"
+
+
+def test_to_row_uses_the_explicit_names_of_international_entries() -> None:
+    seed = load_seed_module()
+    row = seed.to_row({"slug": "london", "names": ["london", "londres"], "name_fr": "Londres", "name_en": "London",
+                       "name_ar": "لندن", "region": "Europe", "tags": ["culture"], "best_months": [6]}, {})
+    assert (row["name_fr"], row["name_en"], row["name_ar"]) == ("Londres", "London", "لندن")

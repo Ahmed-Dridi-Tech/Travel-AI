@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     log_json: bool = False
     cors_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # Vercel preview/production URLs (a literal "*.vercel.app" in cors_origins would not match anything).
+    cors_origin_regex: str = r"https://[a-z0-9-]+\.vercel\.app"
 
     # Database
     postgres_user: str = "travel"
@@ -70,6 +72,23 @@ class Settings(BaseSettings):
     # Deployment
     use_mock_nlp: bool = False  # True on the lean (no-ML) deployment: keyword-based MockNLPPipeline
     analytics_api_key: str = ""  # when set, GET /api/v1/analytics requires header X-API-Key
+
+    # Amadeus Self-Service (sandbox keys are free); flight search is skipped when either is unset
+    amadeus_api_key: str | None = None
+    amadeus_api_secret: str | None = None
+
+    # Hotel search: TripAdvisor Scraper API on RapidAPI (one key for all RapidAPI APIs); hotel search is off when unset
+    rapidapi_key: str | None = None
+    tripadvisor_host: str = "tripadvisor-scraper.p.rapidapi.com"
+    tripadvisor_detail_lookups: int = 3  # top offers completed with /hotels/detail (amenities, breakfast): 1 request each
+
+    # WhatsApp confirmations via the Twilio sandbox (free; each customer must first send "join <word>" to the sandbox number)
+    twilio_account_sid: str | None = None
+    twilio_auth_token: str | None = None
+    twilio_whatsapp_from: str = "whatsapp:+14155238886"  # the Twilio sandbox number
+
+    # Voice mode (local Whisper speech-to-text; gTTS needs no key)
+    whisper_model: str = "base"
 
     @field_validator("cors_origins", mode="before")
     @classmethod
