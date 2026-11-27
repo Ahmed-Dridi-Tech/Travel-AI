@@ -389,6 +389,8 @@ class ToolRegistry:
             if contact is not None and contact.missing():  # ready to record, but nobody to call back yet
                 pending = {"kind": "inquiry", "extras": {"hotel_extra": hotel_extra, "flight_data": flight_data}}
                 return _need_contact(contact, tool_name, kind.value, pending)
+        if (duplicate := await self._already_pending(db, conversation_id, kind, tool_name)) is not None:
+            return duplicate
         inquiry = await self._inquiries.create(
             db,
             conversation_id=uuid.UUID(conversation_id),
@@ -412,6 +414,22 @@ class ToolRegistry:
             "inquiry_id": str(inquiry.id), "reference": str(inquiry.id)[:8].upper(), "destination": destination,
             "dates": [d.raw for d in entities.dates], "travelers": entities.travelers,
             "budget": entities.budget, "next_step": "advisor_callback", **flight_data, **hotel_extra,
+        }
+        return ToolResult(True, data, tool_name=tool_name)
+
+    async def _already_pending(self, db: AsyncSession, conversation_id: str, kind: InquiryTypeEnum, tool_name: str) -> ToolResult | None:
+        """Idempotency: one pending_approval inquiry per session and kind. A retry (network hiccup, a repeated voice turn)
+        gets the existing inquiry and its reference back instead of creating a second one for the agency to approve.
+        Application-level check; the unique index comes with the Phase 1 migration (org_id)."""
+        find = getattr(self._inquiries, "find_pending_for_session", None)  # a repository without it (a test double) skips the check
+        existing = await find(db, uuid.UUID(conversation_id), kind) if find is not None else None
+        if existing is None:
+            return None
+        logger.info("Inquiry %s already pending for this session: not creating another", str(existing.id)[:8])
+        data = {
+            "inquiry_type": kind.value, "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,
+            "inquiry_id": str(existing.id), "reference": str(existing.id)[:8].upper(), "destination": existing.destination,
+            "travelers": existing.travelers, "next_step": "advisor_callback", "already_recorded": True,
         }
         return ToolResult(True, data, tool_name=tool_name)
 
@@ -532,6 +550,8 @@ class ToolRegistry:
                 offer = {**fresh.to_state(chosen.get("number", 0)), "number": chosen.get("number")}
         city = chosen.get("city") or (_clean(entities.destinations[0]) if entities.destinations else chosen.get("city_code", ""))
         check_in, check_out = date.fromisoformat(offer["check_in"]), date.fromisoformat(offer["check_out"])
+        if (duplicate := await self._already_pending(db, conversation_id, InquiryTypeEnum.HOTEL, tool_name)) is not None:
+            return duplicate
         inquiry = await self._inquiries.create(
             db,
             conversation_id=uuid.UUID(conversation_id),
