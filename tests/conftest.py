@@ -1,4 +1,6 @@
 import asyncio
+import os
+import secrets
 import sys
 from collections.abc import AsyncIterator, Iterator
 
@@ -7,6 +9,9 @@ import pytest_asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
+
+# The JWT signing key for the whole test session: random every run, never written down anywhere.
+os.environ.setdefault("SECRET_KEY", secrets.token_urlsafe(48))
 
 # psycopg's async mode cannot run on Windows' default ProactorEventLoop.
 if sys.platform == "win32":

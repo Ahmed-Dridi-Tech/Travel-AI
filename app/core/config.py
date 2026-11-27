@@ -1,11 +1,17 @@
 """Application settings loaded from environment variables / .env."""
 
+import secrets
 from functools import lru_cache
 from typing import Annotated, Literal
 from urllib.parse import quote_plus
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+from app.core.constants import DEMO_ORG_ID
+
+MIN_SECRET_KEY_LENGTH = 32
+_EPHEMERAL_SECRET_KEY = secrets.token_urlsafe(48)  # one per process, so clearing the settings cache does not invalidate tokens
 
 
 class Settings(BaseSettings):
@@ -102,6 +108,16 @@ class Settings(BaseSettings):
     # Ask for name, phone and callback time before a flight/hotel request is recorded (off only for tests and demos).
     require_contact_details: bool = True
 
+    # Authentication (Phase 1). SECRET_KEY signs the JWTs: required (>= 32 characters) when APP_ENV=production. In
+    # development an empty value gets a random per-process key (sessions end when the server restarts).
+    secret_key: str = ""
+    access_token_expire_minutes: int = Field(default=60, ge=1)
+    refresh_token_expire_days: int = Field(default=7, ge=1)
+    # The organization an unauthenticated request belongs to (the demo), and whether the public chat may run without
+    # credentials. Set ALLOW_UNAUTHENTICATED_CHAT=false in production.
+    demo_org_id: str = str(DEMO_ORG_ID)
+    allow_unauthenticated_chat: bool = True
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
@@ -127,6 +143,16 @@ class Settings(BaseSettings):
                 f"{quote_plus(self.postgres_password)}@{self.postgres_host}:"
                 f"{self.postgres_port}/{self.postgres_db}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_secret_key(self) -> "Settings":
+        """Production refuses to boot with a missing or short signing key; elsewhere an empty key becomes a random one."""
+        if self.is_production:
+            if len(self.secret_key) < MIN_SECRET_KEY_LENGTH:
+                raise ValueError(f"SECRET_KEY must be at least {MIN_SECRET_KEY_LENGTH} characters when APP_ENV=production")
+        elif not self.secret_key:
+            self.secret_key = _EPHEMERAL_SECRET_KEY
         return self
 
     @property
