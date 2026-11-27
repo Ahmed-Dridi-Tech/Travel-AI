@@ -8,6 +8,7 @@ import jwt
 import pytest
 
 from app.api.routes import voice
+from app.core import ratelimit
 from app.core.config import get_settings
 from tests.integration.test_voice_api import client, stt, tts  # noqa: F401  (fixtures imported on purpose)
 
@@ -108,7 +109,7 @@ async def test_a_refused_request_does_not_use_up_the_budget(client: httpx.AsyncC
 
 def test_the_limiter_is_per_client_and_forgets_after_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = {"now": 100.0}
-    monkeypatch.setattr(voice.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(ratelimit.time, "monotonic", lambda: clock["now"])
     limiter = voice.RateLimiter(2, 60.0)
     assert limiter.allow("a") and limiter.allow("a") and not limiter.allow("a")
     assert limiter.allow("b")  # another client has its own budget

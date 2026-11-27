@@ -2,9 +2,7 @@
 
 import logging
 import shutil
-import time
 import uuid
-from collections import defaultdict, deque
 from datetime import timedelta
 from pathlib import Path
 
@@ -14,6 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import get_settings
+from app.core.ratelimit import RateLimiter  # noqa: F401 - also importable from here
 from app.integrations.stt import STTError, WhisperSTT, get_whisper_stt, model_is_cached, whisper_installed
 from app.integrations.tts import GTTSService, TTSError, get_tts_service
 
@@ -28,27 +27,6 @@ MAX_TTS_CHARS = 500  # gTTS limit
 SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,128}$"  # chat session ids are UUIDs; the id becomes the LiveKit room name, so keep it tame
 TOKEN_RATE_LIMIT = 10  # tokens per client per window: every token can start a voice agent job, which costs STT, LLM and TTS
 TOKEN_RATE_WINDOW_SECONDS = 60.0
-
-
-class RateLimiter:
-    """Sliding-window limiter per client key, in memory (one process: enough to stop a loop from burning the voice budget)."""
-
-    def __init__(self, limit: int, window_seconds: float) -> None:
-        self.limit, self.window = limit, window_seconds
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-
-    def allow(self, key: str) -> bool:
-        now = time.monotonic()
-        hits = self._hits[key]
-        while hits and now - hits[0] > self.window:
-            hits.popleft()
-        if len(hits) >= self.limit:
-            return False
-        hits.append(now)
-        return True
-
-    def reset(self) -> None:
-        self._hits.clear()
 
 
 token_limiter = RateLimiter(TOKEN_RATE_LIMIT, TOKEN_RATE_WINDOW_SECONDS)
