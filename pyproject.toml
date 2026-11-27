@@ -23,7 +23,9 @@ dependencies = [
     "twilio>=9.0",  # WhatsApp confirmation when an inquiry is approved
     "livekit-api>=1.0",  # room tokens for the browser voice call (GET /api/v1/voice/token)
     "PyJWT>=2.8",  # access and refresh tokens (also pulled in by livekit-api and twilio)
-    "bcrypt>=4.0,<5",  # password hashing (used directly: passlib 1.7 breaks with bcrypt 5)
+    "bcrypt>=4.0,<5",
+    "pypdf>=4.0",  # knowledge-base documents: PDF text
+    "python-docx>=1.1",  # knowledge-base documents: Word text  # password hashing (used directly: passlib 1.7 breaks with bcrypt 5)
 ]
 
 [project.optional-dependencies]
