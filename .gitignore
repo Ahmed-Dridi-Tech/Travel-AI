@@ -34,3 +34,6 @@ dist/
 
 # Editor settings
 .vscode/
+
+# Knowledge-base uploads (customer documents: never committed)
+data/uploads/

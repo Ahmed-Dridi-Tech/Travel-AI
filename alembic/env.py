@@ -14,6 +14,18 @@ from app.database.models import Base
 
 config = context.config
 
+
+def include_object(obj, name, type_, reflected, compare_to):  # type: ignore[no-untyped-def]
+    """The ivfflat index only exists where pgvector does (see the ai_workforce migration)."""
+    return not (type_ == "index" and name == "ix_knowledge_chunks_embedding")
+
+
+def compare_type(context, inspected_column, metadata_column, inspected_type, metadata_type):  # type: ignore[no-untyped-def]
+    """knowledge_chunks.embedding is vector(768) or REAL[] depending on the database: never report it as a change."""
+    if metadata_column.table.name == "knowledge_chunks" and metadata_column.name == "embedding":
+        return False
+    return None  # everything else: the default comparison
+
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
@@ -31,7 +43,8 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        compare_type=True,
+        compare_type=compare_type,
+        include_object=include_object,
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -39,7 +52,9 @@ def run_migrations_offline() -> None:
 
 def do_run_migrations(connection: Connection) -> None:
     """Synchronous migration body, executed inside the async connection via run_sync."""
-    context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
+    context.configure(
+        connection=connection, target_metadata=target_metadata, compare_type=compare_type, include_object=include_object
+    )
     with context.begin_transaction():
         context.run_migrations()
 

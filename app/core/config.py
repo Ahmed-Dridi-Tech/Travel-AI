@@ -116,6 +116,8 @@ class Settings(BaseSettings):
     # The organization an unauthenticated request belongs to (the demo), and whether the public chat may run without
     # credentials. Set ALLOW_UNAUTHENTICATED_CHAT=false in production.
     demo_org_id: str = str(DEMO_ORG_ID)
+    # Where uploaded knowledge documents are kept: <upload_dir>/<organization id>/<document id>/<file>. Relative paths start at the project root.
+    upload_dir: str = "data/uploads"
     allow_unauthenticated_chat: bool = True
 
     @field_validator("cors_origins", mode="before")
