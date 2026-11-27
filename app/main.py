@@ -11,10 +11,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.orchestrator import get_agent_orchestrator
+from app.api.routes.agents import router as agents_router
 from app.api.routes.analytics import router as analytics_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.inquiries import router as inquiries_router
+from app.api.routes.knowledge import router as knowledge_router
 from app.api.routes.organizations import router as organizations_router
 from app.api.routes.voice import router as voice_router
 from app.core.config import get_settings
@@ -70,6 +72,8 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(organizations_router, prefix="/api/v1")
+    app.include_router(agents_router, prefix="/api/v1")
+    app.include_router(knowledge_router, prefix="/api/v1")
     app.include_router(analytics_router, prefix="/api/v1")
     app.include_router(inquiries_router, prefix="/api/v1")
     app.include_router(voice_router, prefix="/api/v1")
