@@ -5,10 +5,10 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.orchestrator import AgentOrchestrator
-from app.agent.prompts import resolve_industry
 from app.core.constants import DEMO_ORG_ID
 from app.database.repositories import conversation_repo, message_repo
 from app.schemas.chat import ChatRequest, ChatResponse, HistoryMessage, HistoryResponse
+from app.services.agent_runtime import resolve_agent
 
 HISTORY_LIMIT = 20
 
@@ -20,8 +20,10 @@ class ChatService:
         self, db: AsyncSession, request: ChatRequest, orchestrator: AgentOrchestrator, org_id: uuid.UUID = DEMO_ORG_ID
     ) -> ChatResponse:
         """Run the agent for one message of this organization and map its result to the API schema."""
-        profile = resolve_industry(request.industry)
-        agent = await orchestrator.process(request.message, request.session_id, db, industry=profile.key, org_id=org_id)
+        resolved = await resolve_agent(db, org_id, request.industry)  # the organization's published agent, or the built-in defaults
+        agent = await orchestrator.process(
+            request.message, request.session_id, db, industry=resolved.industry, org_id=org_id, agent_version=resolved.version
+        )
         return ChatResponse(
             session_id=request.session_id,
             message_id=agent.message_id,
@@ -36,8 +38,9 @@ class ChatService:
             tool_success=agent.tool_success,
             llm_tokens_used=agent.llm_tokens_used,
             inquiry_status=agent.inquiry_status,
-            industry=profile.key,
-            agent_name=profile.agent_name,
+            industry=resolved.industry,
+            agent_name=resolved.agent_name,
+            agent_version=resolved.version_number,
         )
 
     async def get_history(self, db: AsyncSession, session_id: str, org_id: uuid.UUID = DEMO_ORG_ID) -> HistoryResponse:

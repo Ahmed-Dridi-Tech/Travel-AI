@@ -24,10 +24,10 @@ from app.agent.prompts import (
     system_prompt_for,
     message_group,
 )
-from app.agent.tool_registry import ToolRegistry, ToolResult
+from app.agent.tool_registry import ToolRegistry, ToolResult, get_enabled_tools
 from app.core.config import get_settings
 from app.core.constants import DEMO_ORG_ID
-from app.database.models import RoleEnum
+from app.database.models import AgentVersion, RoleEnum
 from app.database.repositories import conversation_repo, message_repo
 from app.integrations.llm.base import BaseLLMProvider, LLMMessage
 from app.integrations.llm.provider import get_llm_provider
@@ -38,6 +38,7 @@ from app.nlp.pipeline import OOD_LABEL, NLPResult
 logger = logging.getLogger(__name__)
 
 HISTORY_MESSAGES = 5
+KNOWLEDGE_PASSAGES = 3  # passages from the agent's knowledge bases that reach the prompt
 HOTEL_LIST_MAX_TOKENS = 1100  # four or five hotels with prices and amenities do not fit in the usual 500 and would be cut mid-sentence
 MISREAD_CONFIDENCE = 0.5  # below this, an intent is a guess: an open hotel request is a better reading of a message with dates or guests
 IMPLICIT_DESTINATION_INTENTS = {"weather", "destination", "hotel_inquiry", "flight_inquiry"}
@@ -81,22 +82,35 @@ class AgentOrchestrator:
         llm: BaseLLMProvider | None = None,
         contexts: ContextStore | None = None,
         require_contact: bool | None = None,
+        agent_version: AgentVersion | None = None,
+        knowledge: Any | None = None,
     ) -> None:
         self.nlp = nlp or get_pipeline()
         self.tool_registry = tool_registry or ToolRegistry()
         self.llm = llm or get_llm_provider()
         self.contexts = contexts or ContextStore()
         self.require_contact = get_settings().require_contact_details if require_contact is None else require_contact
+        self.agent_version = agent_version  # the configuration used when a call brings none (None: the built-in defaults)
+        self.knowledge = knowledge  # anything with search_knowledge/is_relevant; None = the shared knowledge service
 
     async def process(
         self, user_message: str, session_id: str, db: AsyncSession, industry: str | None = None, org_id: uuid.UUID = DEMO_ORG_ID,
+        agent_version: AgentVersion | None = None,
     ) -> AgentResponse:
         """Handle one user message end to end. LLM or tool failures never propagate.
         `industry`: demo persona for this request (see prompts.INDUSTRIES); None = the AGENT_INDUSTRY setting.
         `org_id`: the organization the conversation belongs to; its conversations, inquiries and session context are
-        looked up and created under it only."""
+        looked up and created under it only.
+        `agent_version`: the published configuration to run (instructions, tools, memory, languages, knowledge bases); None = the
+        constructor's, and without one the built-in defaults, exactly as before agents were configurable."""
         started = time.perf_counter()
         settings = get_settings()
+        config = agent_version or self.agent_version
+        memory = (config.memory_config or {}) if config else {}
+        history_turns = memory.get("turns", HISTORY_MESSAGES)
+        use_rescue = memory.get("rescue", True)
+        enabled_tools = frozenset(get_enabled_tools(config.tool_config)) if config else None
+        default_language = ((config.language_config or {}).get("primary") if config else None) or "fr"
         nlp: NLPResult = await run_in_threadpool(self.nlp.analyze, user_message)
 
         ctx = self.contexts.get(session_id, org_id)
@@ -113,12 +127,12 @@ class AgentOrchestrator:
                 contact_turn = True
                 nlp = replace(nlp, intent=pending.intent, is_out_of_domain=False, ood_reason="contact_answer")
         if not contact_turn:
-            nlp = self._rescue_with_context(nlp, ctx)  # "et demain ?" / "et Sousse ?" reuse the session's intent and places
+            nlp = self._rescue_with_context(nlp, ctx) if use_rescue else nlp  # "et demain ?" / "et Sousse ?" reuse the session's intent and places
         chosen = None if contact_turn else choose_offer(nlp.original_text, ctx.pending_hotel_offers())  # "la deuxième": a hotel just shown
         if chosen:
             nlp = replace(nlp, intent="hotel_inquiry", is_out_of_domain=False, ood_reason="hotel_choice")
         elif not contact_turn:
-            nlp = self._rescue_hotel_details(nlp, ctx)  # "du 20 au 27 décembre" / "2 personnes" answering a hotel question
+            nlp = self._rescue_hotel_details(nlp, ctx) if use_rescue else nlp  # "du 20 au 27 décembre" / "2 personnes" answering a hotel question
         entities = nlp.entities
         if entities.phone is None and ctx.phone:
             entities = replace(entities, phone=ctx.phone)  # given in an earlier message of this session
@@ -141,13 +155,13 @@ class AgentOrchestrator:
         # Conversation + history (loaded before saving, so the current turn is not duplicated).
         history: list[LLMMessage] = []
         conversation = await conversation_repo.get_by_session_id(db, session_id, org_id=org_id)
-        language = self._resolve_language(nlp, ctx.language, ctx.turn_count, conversation)
+        language = self._resolve_language(nlp, ctx.language, ctx.turn_count, conversation, default_language)
         group = message_group(language)
         if conversation is None:
             conversation = await conversation_repo.create_with_first_message(db, session_id, language, user_message, org_id=org_id)
             await message_repo.update(db, conversation.messages[0], intent=nlp.intent, confidence=nlp.intent_confidence)
         else:
-            recent = await message_repo.get_by_conversation(db, conversation.id, limit=HISTORY_MESSAGES)
+            recent = await message_repo.get_by_conversation(db, conversation.id, limit=history_turns) if history_turns > 0 else []
             history = [LLMMessage(m.role.value, m.content) for m in recent]
             if language != "unknown" and conversation.language != language:
                 await conversation_repo.update(db, conversation, language=language)
@@ -158,17 +172,21 @@ class AgentOrchestrator:
 
         tool_result = ToolResult(success=True, tool_name="none")
         tokens = 0
+        passages = [] if contact_turn else await self._knowledge_for(config, user_message, org_id, db, nlp)
+        knowledge_only = nlp.is_out_of_domain and nlp.ood_reason != "pipeline_error" and bool(passages)  # outside the trained domain, but the agent's documents answer
         if nlp.ood_reason == "pipeline_error":
             reply = FALLBACK_MESSAGES[group]
-        elif nlp.is_out_of_domain:
+        elif nlp.is_out_of_domain and not knowledge_only:
             reply = OOD_MESSAGES[group]  # canned: no LLM cost, no prompt-injection surface
         else:
             contact = self._contact_for(ctx, entities) if self.require_contact else None
-            if contact_turn and ctx.pending_contact is not None:
-                tool_result = await self._resume_pending(ctx.pending_contact, entities, contact, str(conversation.id), db, language, org_id)  # type: ignore[arg-type]
+            if knowledge_only:
+                tool_result = ToolResult(success=True, tool_name="knowledge")
+            elif contact_turn and ctx.pending_contact is not None:
+                tool_result = await self._resume_pending(ctx.pending_contact, entities, contact, str(conversation.id), db, language, org_id, enabled_tools)  # type: ignore[arg-type]
             elif chosen:
                 tool_result = await self.tool_registry.confirm_hotel_choice(
-                    chosen, entities, str(conversation.id), db, user_message, language, contact, org_id=org_id
+                    chosen, entities, str(conversation.id), db, user_message, language, contact, org_id=org_id, enabled_tools=enabled_tools
                 )
                 if tool_result.success:
                     ctx.finish_hotel_booking()
@@ -176,7 +194,8 @@ class AgentOrchestrator:
                     ctx.hotel_offers = []  # expired or failed: the customer has to see fresh offers
             else:
                 tool_result = await self.tool_registry.execute(
-                    nlp.intent, entities, str(conversation.id), db, message=user_message, language=language, contact=contact, org_id=org_id
+                    nlp.intent, entities, str(conversation.id), db, message=user_message, language=language, contact=contact, org_id=org_id,
+                    enabled_tools=enabled_tools,
                 )
                 if tool_result.state.get("hotel_offers"):
                     ctx.show_hotel_offers(tool_result.state["hotel_offers"])
@@ -188,7 +207,7 @@ class AgentOrchestrator:
                     kind=waiting["kind"], intent=nlp.intent, entities=entities, message=user_message,
                     chosen=waiting.get("chosen"), extras=waiting.get("extras", {}),
                 )
-            elif tool_result.data.get("status") != "need_contact" and (contact_turn or nlp.intent in ("flight_inquiry", "hotel_inquiry")):
+            elif not knowledge_only and tool_result.data.get("status") != "need_contact" and (contact_turn or nlp.intent in ("flight_inquiry", "hotel_inquiry")):
                 ctx.pending_contact = None  # recorded, replaced by a new request, or abandoned (an offer that expired, a failure); a weather question in between changes nothing
             reference = tool_result.data.get("reference") if tool_result.success else None
             if reference:
@@ -197,7 +216,10 @@ class AgentOrchestrator:
             if tool_result.data.get("status") == "need_contact":
                 reply, tokens = question_for(tool_result.data["missing_field"], group), 0  # one canned question, no LLM
             else:
-                reply, tokens = await self._format_reply(nlp, tool_result, history, language, group, settings, ctx.last_reference, industry)
+                reply, tokens = await self._format_reply(
+                    nlp, tool_result, history, language, group, settings, ctx.last_reference, industry,
+                    config.instructions if config else None, passages,
+                )
             if reference and reference not in reply:  # the customer must always get the number, whatever the LLM wrote
                 reply = f"{reply.rstrip()}\n\n{REFERENCE_LINES[group].format(reference=reference)}"
 
@@ -219,6 +241,23 @@ class AgentOrchestrator:
             inquiry_status=tool_result.data.get("inquiry_status"),
         )
 
+    async def _knowledge_for(self, config: AgentVersion | None, message: str, org_id: uuid.UUID, db: AsyncSession, nlp: NLPResult) -> list[str]:
+        """The passages of the agent's knowledge bases that answer `message` (best first, at most KNOWLEDGE_PASSAGES), or []. A knowledge
+        failure never costs the customer an answer."""
+        if config is None or not config.knowledge_base_ids or nlp.intent == "smalltalk" or nlp.ood_reason == "pipeline_error":
+            return []
+        service = self.knowledge
+        if service is None:
+            from app.services.knowledge_service import knowledge_service as service  # noqa: PLC0415 - imported when first needed
+
+        try:
+            kb_ids = [uuid.UUID(str(i)) for i in config.knowledge_base_ids]
+            hits = await service.search_knowledge(db, kb_ids, org_id, message, top_k=KNOWLEDGE_PASSAGES)
+            return [hit.content for hit in hits if service.is_relevant(hit)]
+        except Exception:  # noqa: BLE001
+            logger.exception("Knowledge search failed; answering without it")
+            return []
+
     @staticmethod
     def _contact_for(ctx: ConversationContext, entities: Any) -> ContactInfo:
         """Name and callback time from the session, the phone from this message or earlier ones."""
@@ -226,7 +265,7 @@ class AgentOrchestrator:
 
     async def _resume_pending(
         self, pending: PendingContact, entities: Any, contact: ContactInfo | None, conversation_id: str, db: AsyncSession, language: str,
-        org_id: uuid.UUID = DEMO_ORG_ID,
+        org_id: uuid.UUID = DEMO_ORG_ID, enabled_tools: frozenset[str] | None = None,
     ) -> ToolResult:
         """The customer answered a contact question: ask the next one, or record the request now that it is complete."""
         tool_name = "submit_flight_inquiry" if pending.intent == "flight_inquiry" else "submit_hotel_inquiry"
@@ -235,10 +274,10 @@ class AgentOrchestrator:
             missing = contact.missing()
             return ToolResult(True, {"inquiry_type": kind, "status": "need_contact", "missing_field": missing[0], "missing_fields": missing}, tool_name=tool_name)
         if pending.kind == "hotel_choice" and pending.chosen is not None:
-            return await self.tool_registry.confirm_hotel_choice(pending.chosen, entities, conversation_id, db, pending.message, language, contact, org_id=org_id)
+            return await self.tool_registry.confirm_hotel_choice(pending.chosen, entities, conversation_id, db, pending.message, language, contact, org_id=org_id, enabled_tools=enabled_tools)
         return await self.tool_registry.execute(
             pending.intent, entities, conversation_id, db, message=pending.message, language=language, contact=contact, resume=pending.extras,
-            org_id=org_id,
+            org_id=org_id, enabled_tools=enabled_tools,
         )
 
     @staticmethod
@@ -286,7 +325,7 @@ class AgentOrchestrator:
         return replace(nlp, intent="hotel_inquiry", is_out_of_domain=False, ood_reason="context_rescue")
 
     @staticmethod
-    def _resolve_language(nlp: NLPResult, ctx_language: str | None, turn_count: int, conversation) -> str:  # type: ignore[no-untyped-def]
+    def _resolve_language(nlp: NLPResult, ctx_language: str | None, turn_count: int, conversation, default: str = "fr") -> str:  # type: ignore[no-untyped-def]
         """Never return 'unknown'. A reliable detection wins; otherwise reuse the session's language
         (context, else the stored conversation) from the second message on; the first message keeps
         the detector's script-based guess ('fr' for Latin text)."""
@@ -294,20 +333,22 @@ class AgentOrchestrator:
             return nlp.language
         stored = conversation.language if conversation is not None and conversation.language != "unknown" else None
         if turn_count > 1 or stored:
-            return ctx_language or stored or "fr"
-        return nlp.language if nlp.language != "unknown" else "fr"  # first message: keep the script-based guess
+            return ctx_language or stored or default
+        return nlp.language if nlp.language != "unknown" else default  # first message: keep the script-based guess
 
     async def _format_reply(
         self, nlp: NLPResult, tool_result: ToolResult, history: list[LLMMessage],
         language: str, group: str, settings,  # type: ignore[no-untyped-def]
         known_reference: str | None = None,
         industry: str | None = None,
+        instructions: str | None = None,
+        knowledge: list[str] | None = None,
     ) -> tuple[str, int]:
-        prompt = build_user_prompt(nlp, tool_result, history, language, known_reference)
+        prompt = build_user_prompt(nlp, tool_result, history, language, known_reference, knowledge)
         try:
             response = await self.llm.complete(
                 [LLMMessage("user", prompt)],
-                system_prompt=system_prompt_for(industry),
+                system_prompt=system_prompt_for(industry, instructions),
                 max_tokens=max(settings.llm_max_tokens, HOTEL_LIST_MAX_TOKENS) if tool_result.data.get("hotel_options") else settings.llm_max_tokens,
                 temperature=settings.llm_temperature,
             )

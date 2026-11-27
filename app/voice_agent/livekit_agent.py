@@ -210,13 +210,36 @@ class LocalBrain:
         from sqlalchemy.ext.asyncio import AsyncSession
 
         from app.core.constants import DEMO_ORG_ID
+        from app.services.agent_runtime import resolve_agent
 
         if self._orchestrator is None:
             await asyncio.to_thread(self.warm)
+        org = uuid.UUID(org_id) if org_id else DEMO_ORG_ID
         async with AsyncSession(self._engine_for_this_loop(), expire_on_commit=False) as db:
-            result = await self._orchestrator.process(text, session_id, db, org_id=uuid.UUID(org_id) if org_id else DEMO_ORG_ID)
+            resolved = await resolve_agent(db, org, None)  # the organization's published agent, like the text chat
+            result = await self._orchestrator.process(
+                text, session_id, db, industry=resolved.industry, org_id=org, agent_version=resolved.version
+            )
             await db.commit()
         return ReplyResult(result.response_text, result.language, result.intent, result.tool_used)
+
+
+    async def greeting(self, org_id: str | None = None) -> str | None:
+        """What to say first on a call of an organization that published its own agent (its greeting), else None: the built-in
+        greeting, whose audio is already warmed up."""
+        import uuid
+
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        from app.core.constants import DEMO_ORG_ID
+        from app.services.agent_runtime import resolve_agent
+
+        org = uuid.UUID(org_id) if org_id else DEMO_ORG_ID
+        if org == DEMO_ORG_ID:
+            return None
+        async with AsyncSession(self._engine_for_this_loop(), expire_on_commit=False) as db:
+            resolved = await resolve_agent(db, org, None)
+        return resolved.greeting if resolved.version is not None else None
 
 
 class HttpBrain:
@@ -544,7 +567,11 @@ async def entrypoint(ctx: JobContext) -> None:
     )
     await session.start(agent=RihlaVoiceAgent(brain, voice, session_id, org_id), room=ctx.room)
     set_voice_language(voice, FALLBACK_LANGUAGE)
-    await session.say(GREETING)
+    greeting = GREETING
+    if org_id and hasattr(brain, "greeting"):
+        with contextlib.suppress(Exception):  # a greeting lookup must never keep the caller waiting or silent
+            greeting = await asyncio.wait_for(brain.greeting(org_id), 3) or GREETING
+    await session.say(greeting)
     await warming
 
 

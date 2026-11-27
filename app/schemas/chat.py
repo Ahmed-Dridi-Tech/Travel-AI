@@ -47,6 +47,7 @@ class ChatResponse(BaseModel):
     inquiry_status: str | None = None  # "pending_approval" when this turn recorded a flight/hotel request
     industry: str = "travel"  # the persona that answered
     agent_name: str = "Rihla"
+    agent_version: int | None = None  # the published version that answered (None: the built-in defaults)
 
 
 class HistoryMessage(BaseModel):
