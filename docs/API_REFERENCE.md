@@ -14,6 +14,22 @@
 >
 > Voice rooms: the token's room is the session id for the demo organization and `<org id>__<session id>` for any other; `__` is not allowed in a session id (422). Response schemas never contain `hashed_password` or `key_hash`; the full API key appears only in the `POST .../api-keys` response.
 
+> **Phase 2 (2026-11-28).** New, all under `/api/v1/organizations/{org_id}` (caller must be an active member: 403 otherwise; an id of another organization is 404):
+>
+> | Endpoint | Role |
+> |---|---|
+> | `POST /agents` (201) · `GET /agents` | operator+ · any member (list has `version_count`, `active_version`) |
+> | `POST /agents/{agent_id}/versions` (201, a draft) · `GET /agents/{agent_id}/versions` (newest first) | operator+ · any member |
+> | `POST /agents/{agent_id}/versions/{version_id}/publish` (409 if already published) | admin+ |
+> | `GET /agents/{agent_id}/versions/active` (404 while only drafts exist) | any member |
+> | `GET /tools` (the tool catalogue: schema, side effect, timeout) | any member |
+> | `POST /knowledge-bases` (201) · `GET /knowledge-bases` | operator+ · any member |
+> | `POST /knowledge-bases/{kb_id}/documents` (multipart `file`; pdf, md, txt, docx; 10 MB; 201 `pending`, processed afterwards) | operator+ |
+> | `GET /knowledge-bases/{kb_id}/documents` · `GET .../documents/{doc_id}` (`status`: pending, processing, ready, failed; `chunk_count`, `error_message`) | any member |
+> | `DELETE .../documents/{doc_id}` (soft: `failed`, "Deleted"; passages stop being searched) | admin+ |
+>
+> `POST /api/v1/chat` now answers with the organization's published agent: the response gained `agent_version` (None = built-in behaviour). Errors: 413 file too large, 422 unsupported/empty/invalid file or configuration.
+
 ## Phase 0 reference (as found, 2026-11-27)
 
 Base: FastAPI app `app.main:app`, OpenAPI at `/docs`. "Agency key" = header `X-API-Key` matching `ANALYTICS_API_KEY`; **when that variable is empty the check is skipped** (fail-open). All JSON unless noted. Errors use FastAPI's `{"detail": ...}`.
