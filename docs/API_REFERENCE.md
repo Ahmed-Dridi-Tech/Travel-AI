@@ -1,4 +1,20 @@
-# Rihla — API Reference (as found, 2026-11-27)
+# Rihla — API Reference
+
+> **Updated for Phase 1 (2026-11-28).** The sections below describe the API as audited in Phase 0; where Phase 1 changed it, this block wins.
+>
+> **Who is calling.** Every endpoint now resolves an organization (`app/core/dependencies.py`): `Authorization: Bearer <JWT>` (`X-Org-Id` or body `org_id` when the user belongs to several organizations), or `X-API-Key: rihla_live_...` (an organization key), or the legacy shared `ANALYTICS_API_KEY` (the demo organization), or nothing. Nothing is accepted for the agency endpoints in production; for the public ones (chat, history, voice token) nothing means the demo organization while `ALLOW_UNAUTHENTICATED_CHAT=true`.
+>
+> | Endpoint | Auth now |
+> |---|---|
+> | `POST /api/v1/chat`, `GET /api/v1/chat/{id}/history`, `GET /api/v1/voice/token` | JWT, organization key, or none (demo organization). Scoped to the organization; the chat body gained an optional `org_id` |
+> | `GET /api/v1/analytics`, `GET/PATCH /api/v1/inquiries*` | JWT (role operator or above), organization key, or the legacy key. Scoped to the organization; another organization's inquiry is 404; the decider is the signed-in user |
+> | `POST /api/v1/voice/transcribe`, `/synthesize`, `GET /voice/health`, `GET /health` | unchanged (open) |
+> | `POST /api/v1/auth/register` (201), `/login`, `/refresh`, `/logout`; `GET /api/v1/auth/me` | new. Register and login are rate limited (429); 409 for a duplicate e-mail; login answers the same 401 for an unknown e-mail and a wrong password |
+> | `POST /api/v1/organizations`; `GET/PATCH /organizations/{id}`; `GET /organizations/{id}/members`; `POST/GET /organizations/{id}/api-keys`; `DELETE /organizations/{id}/api-keys/{key_id}` | new. Member of the organization (403 otherwise); changes and API keys need admin or owner |
+>
+> Voice rooms: the token's room is the session id for the demo organization and `<org id>__<session id>` for any other; `__` is not allowed in a session id (422). Response schemas never contain `hashed_password` or `key_hash`; the full API key appears only in the `POST .../api-keys` response.
+
+## Phase 0 reference (as found, 2026-11-27)
 
 Base: FastAPI app `app.main:app`, OpenAPI at `/docs`. "Agency key" = header `X-API-Key` matching `ANALYTICS_API_KEY`; **when that variable is empty the check is skipped** (fail-open). All JSON unless noted. Errors use FastAPI's `{"detail": ...}`.
 
