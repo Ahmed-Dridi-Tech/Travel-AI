@@ -1,9 +1,15 @@
-"""Seed/refresh the destinations table from data/destinations_gazetteer.json (idempotent upsert)."""
+"""Seed/refresh the destinations table from data/destinations_gazetteer.json (idempotent upsert).
 
+    python scripts/seed_destinations.py                   # the shared catalogue (the demo organization)
+    python scripts/seed_destinations.py --org-id <uuid>   # give one organization its own copy
+"""
+
+import argparse
 import asyncio
 import json
 import re
 import sys
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +18,10 @@ sys.path.insert(0, str(ROOT))
 if sys.platform == "win32":  # psycopg async cannot use the default Proactor loop
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+from sqlalchemy import select  # noqa: E402
+
+from app.core.constants import DEMO_ORG_ID  # noqa: E402
+from app.database.models import Destination, Organization  # noqa: E402
 from app.database.repositories import destination_repo  # noqa: E402
 from app.database.session import AsyncSessionLocal, engine  # noqa: E402
 
@@ -48,16 +58,23 @@ def catalogue_entries(destinations: list[dict]) -> list[dict]:  # type: ignore[t
     return [e for e in destinations if all(k in e for k in ("region", "tags", "best_months"))]
 
 
-async def main() -> int:
+async def main(org_id: uuid.UUID = DEMO_ORG_ID) -> int:
     entries = catalogue_entries(json.loads(GAZETTEER.read_text(encoding="utf-8"))["destinations"])
     descriptions = json.loads(DESCRIPTIONS.read_text(encoding="utf-8")) if DESCRIPTIONS.exists() else {}
     created = updated = 0
     async with AsyncSessionLocal() as db:
+        if await db.get(Organization, org_id) is None:
+            print(f"No organization with id {org_id}.")
+            await engine.dispose()
+            return 2
         for entry in entries:
             row = to_row(entry, descriptions)
-            existing = await destination_repo.get_by_slug(db, row["slug"])
+            # only this organization's own row: the shared catalogue is read-only from here
+            existing = (
+                await db.execute(select(Destination).where(Destination.org_id == org_id, Destination.slug == row["slug"]))
+            ).scalar_one_or_none()
             if existing is None:
-                await destination_repo.create(db, **row)
+                await destination_repo.create(db, org_id=org_id, **row)
                 created += 1
             else:
                 await destination_repo.update(db, existing, **{k: v for k, v in row.items() if k != "slug"})
@@ -65,10 +82,12 @@ async def main() -> int:
         await db.commit()
     await engine.dispose()
     international = sum(1 for e in entries if not e.get("tunisian", True))
-    print(f"{len(entries)} destinations loaded ({len(entries) - international} Tunisian + {international} international; "
+    print(f"organization {org_id}: {len(entries)} destinations loaded ({len(entries) - international} Tunisian + {international} international; "
           f"{created} created, {updated} updated, {len(descriptions)} with descriptions)")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--org-id", type=uuid.UUID, default=DEMO_ORG_ID, help=f"organization to seed (default: the demo organization, {DEMO_ORG_ID})")
+    raise SystemExit(asyncio.run(main(parser.parse_args().org_id)))

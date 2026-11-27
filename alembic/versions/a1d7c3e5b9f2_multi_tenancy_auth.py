@@ -143,9 +143,20 @@ def upgrade() -> None:
             batch.alter_column('org_id', existing_type=sa.Uuid(), nullable=False)
             batch.create_index(op.f(f'ix_{table}_org_id'), ['org_id'], unique=False)
 
+    # A slug identifies a destination inside one organization, not across all of them: otherwise a second organization
+    # could never hold its own "djerba". (The shared catalogue stays visible to everybody; see the destination repository.)
+    op.drop_index(op.f('ix_destinations_slug'), table_name='destinations')
+    op.create_index(op.f('ix_destinations_slug'), 'destinations', ['slug'], unique=False)
+    op.create_unique_constraint(op.f('uq_destinations_org_id'), 'destinations', ['org_id', 'slug'])
+
 
 def downgrade() -> None:
-    """Downgrade schema: removes org_id and the new tables, nothing else. The organizations' data is lost with them."""
+    """Downgrade schema: removes org_id and the new tables, nothing else. The organizations' data is lost with them.
+    (Restoring the global unique slug fails if two organizations have meanwhile created the same slug: remove those first.)"""
+    op.drop_constraint(op.f('uq_destinations_org_id'), 'destinations', type_='unique')
+    op.drop_index(op.f('ix_destinations_slug'), table_name='destinations')
+    op.create_index(op.f('ix_destinations_slug'), 'destinations', ['slug'], unique=True)
+
     for table in reversed(TENANT_TABLES):
         with op.batch_alter_table(table) as batch:
             batch.drop_index(op.f(f'ix_{table}_org_id'))
