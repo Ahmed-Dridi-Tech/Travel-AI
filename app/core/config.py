@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     livekit_api_key: str | None = None
     livekit_api_secret: str | None = None
     voice_token_ttl_seconds: int = 600
+    # Demo-grade multi-industry switch: only the agent's name, greeting and persona change (intents and tools stay travel).
+    # travel | medical | realestate; a chat request may override it with its own `industry`.
+    agent_industry: str = "travel"
     # Ask for name, phone and callback time before a flight/hotel request is recorded (off only for tests and demos).
     require_contact_details: bool = True
 

@@ -1,6 +1,7 @@
 """System prompt, per-language instructions, canned replies and the user-prompt builder."""
 
 import json
+from dataclasses import dataclass
 
 from app.integrations.llm.base import LLMMessage
 from app.integrations.llm.mock import TOOL_DATA_LABEL, TOOL_ERROR_LABEL, TOOL_NAME_LABEL
@@ -171,3 +172,60 @@ def build_user_prompt(
         lines.append(ARABIC_WEATHER_INSTRUCTION)
     lines.append("Guidance: " + _situation_hint(tool_result.tool_name, None if tool_result.success else tool_result.error, tool_result.data))
     return "\n".join(lines)
+
+
+# ----------------------------------------------------------------------------------------------- industry demo profiles
+# Display-only: the persona the customer meets. Intents, tools and data stay travel-specific, so a profile never
+# adds capabilities; the prefix tells the model to keep to TOOL_DATA like the base prompt does.
+@dataclass(frozen=True)
+class IndustryProfile:
+    key: str
+    agent_name: str
+    greeting: str
+    system_prompt_prefix: str
+
+
+DEFAULT_INDUSTRY = "travel"
+INDUSTRIES: dict[str, IndustryProfile] = {
+    "travel": IndustryProfile(
+        key="travel",
+        agent_name="Rihla",
+        greeting="Bonjour ! Je suis Rihla, votre assistante voyage. Comment puis-je vous aider ?",
+        system_prompt_prefix="",  # SYSTEM_PROMPT already is Rihla
+    ),
+    "medical": IndustryProfile(
+        key="medical",
+        agent_name="Dawa",
+        greeting="Bonjour ! Je suis Dawa, votre assistant médical. Comment puis-je vous aider ?",
+        system_prompt_prefix=(
+            "PERSONA (demo): your name is Dawa, the friendly assistant of a medical clinic. Introduce yourself as Dawa. "
+            "You never give a diagnosis or medical advice. Everything else below applies unchanged: answer only from TOOL_DATA."
+        ),
+    ),
+    "realestate": IndustryProfile(
+        key="realestate",
+        agent_name="Aqar",
+        greeting="Bonjour ! Je suis Aqar, votre assistant immobilier. Comment puis-je vous aider ?",
+        system_prompt_prefix=(
+            "PERSONA (demo): your name is Aqar, the friendly assistant of a real-estate agency. Introduce yourself as Aqar. "
+            "You never invent listings or prices. Everything else below applies unchanged: answer only from TOOL_DATA."
+        ),
+    ),
+}
+
+
+def resolve_industry(requested: str | None = None) -> IndustryProfile:
+    """The profile for a request. No request value -> the AGENT_INDUSTRY setting; a value that is not one of
+    travel / medical / realestate (typo, hostile input) -> travel."""
+    from app.core.config import get_settings
+
+    value = get_settings().agent_industry if requested is None else requested
+    return INDUSTRIES.get(str(value).strip().lower(), INDUSTRIES[DEFAULT_INDUSTRY])
+
+
+def system_prompt_for(industry: str | None = None) -> str:
+    """SYSTEM_PROMPT, with the persona of the chosen industry in front of it (travel = unchanged)."""
+    profile = resolve_industry(industry)
+    if not profile.system_prompt_prefix:
+        return SYSTEM_PROMPT
+    return profile.system_prompt_prefix + "\n\n" + SYSTEM_PROMPT

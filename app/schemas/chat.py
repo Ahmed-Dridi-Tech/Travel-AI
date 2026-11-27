@@ -10,6 +10,13 @@ class ChatRequest(BaseModel):
 
     session_id: str = Field(min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=1000)
+    industry: str | None = None  # demo persona: travel | medical | realestate (anything else = travel, never an error)
+
+    @field_validator("industry", mode="before")
+    @classmethod
+    def _tame_industry(cls, value: object) -> str | None:
+        """A demo switch must never reject a request: anything that is not a short string is ignored (= travel)."""
+        return value[:32] if isinstance(value, str) else None
 
     @field_validator("message")
     @classmethod
@@ -36,6 +43,8 @@ class ChatResponse(BaseModel):
     tool_success: bool
     llm_tokens_used: int
     inquiry_status: str | None = None  # "pending_approval" when this turn recorded a flight/hotel request
+    industry: str = "travel"  # the persona that answered
+    agent_name: str = "Rihla"
 
 
 class HistoryMessage(BaseModel):

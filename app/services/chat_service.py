@@ -3,6 +3,7 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.orchestrator import AgentOrchestrator
+from app.agent.prompts import resolve_industry
 from app.database.repositories import conversation_repo, message_repo
 from app.schemas.chat import ChatRequest, ChatResponse, HistoryMessage, HistoryResponse
 
@@ -16,7 +17,8 @@ class ChatService:
         self, db: AsyncSession, request: ChatRequest, orchestrator: AgentOrchestrator
     ) -> ChatResponse:
         """Run the agent for one message and map its result to the API schema."""
-        agent = await orchestrator.process(request.message, request.session_id, db)
+        profile = resolve_industry(request.industry)
+        agent = await orchestrator.process(request.message, request.session_id, db, industry=profile.key)
         return ChatResponse(
             session_id=request.session_id,
             message_id=agent.message_id,
@@ -31,6 +33,8 @@ class ChatService:
             tool_success=agent.tool_success,
             llm_tokens_used=agent.llm_tokens_used,
             inquiry_status=agent.inquiry_status,
+            industry=profile.key,
+            agent_name=profile.agent_name,
         )
 
     async def get_history(self, db: AsyncSession, session_id: str) -> HistoryResponse:

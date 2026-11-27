@@ -19,6 +19,9 @@ export interface ChatResponse {
   llm_tokens_used: number;
   /** "pending_approval" when this turn recorded a flight/hotel request that a human still has to confirm. */
   inquiry_status?: string | null;
+  /** Demo persona that answered: travel | medical | realestate. */
+  industry?: string;
+  agent_name?: string;
 }
 
 export interface HistoryMessage {
@@ -127,11 +130,11 @@ async function request<T>(url: string, init: RequestInit = {}, timeoutMs = 45_00
 }
 
 export const rihlaApi = {
-  sendMessage: (sessionId: string, message: string) =>
+  sendMessage: (sessionId: string, message: string, industry?: string) =>
     request<ChatResponse>(`${API_URL}/api/v1/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: sessionId, message }),
+      body: JSON.stringify({ session_id: sessionId, message, ...(industry && industry !== "travel" ? { industry } : {}) }),
     }),
 
   getHistory: (sessionId: string) =>

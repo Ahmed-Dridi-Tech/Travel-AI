@@ -9,6 +9,7 @@ import { TunisiaFlag } from "@/components/tunisia-flag";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ApiError, rihlaApi, type LanguageCode } from "@/lib/api";
+import { INDUSTRIES, type Industry } from "@/lib/industry";
 import { SPEECH_LANG, languageLabel } from "@/lib/labels";
 import { getSessionId, resetSession } from "@/lib/session";
 
@@ -29,7 +30,8 @@ function errorText(error: unknown): string {
 let counter = 0;
 const nextId = () => `m${Date.now()}-${counter++}`;
 
-export function ChatView() {
+export function ChatView({ industry = "travel" }: { industry?: Industry }) {
+  const agent = INDUSTRIES[industry];
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
@@ -89,7 +91,7 @@ export function ChatView() {
       setLoading(true);
       const started = performance.now();
       try {
-        const reply = await rihlaApi.sendMessage(sessionId, value);
+        const reply = await rihlaApi.sendMessage(sessionId, value, industry);
         const elapsed = performance.now() - started;
         setAvgMs((prev) => Math.round(prev * 0.6 + elapsed * 0.4)); // the "~Ns" estimate learns from real replies
         setLanguage(reply.language);
@@ -111,7 +113,7 @@ export function ChatView() {
         setLoading(false);
       }
     },
-    [loading, sessionId],
+    [loading, sessionId, industry],
   );
 
   const newConversation = () => {
@@ -125,11 +127,11 @@ export function ChatView() {
       <header className="flex shrink-0 items-center justify-between border-b bg-white/90 px-4 py-3 backdrop-blur md:px-6">
         <div className="flex items-center gap-2.5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-lg font-bold text-primary-foreground shadow-sm md:hidden">
-            R
+            {agent.name[0]}
           </div>
           <div className="leading-tight">
             <h1 className="flex items-center gap-1.5 text-base font-semibold tracking-tight">
-              Rihla <TunisiaFlag className="h-3 w-[18px]" />
+              {agent.name} <TunisiaFlag className="h-3 w-[18px]" />
             </h1>
             <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
               <span className={`h-1.5 w-1.5 rounded-full ${offline ? "bg-red-500" : "bg-emerald-500"}`} />
@@ -161,12 +163,11 @@ export function ChatView() {
           {messages.length === 0 && !loading && (
             <div className="flex flex-col items-center px-4 pb-4 pt-10 text-center md:pt-16">
               <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-primary text-3xl font-bold text-primary-foreground shadow-md">
-                R
+                {agent.name[0]}
               </div>
-              <h2 className="text-xl font-semibold tracking-tight">Marhaba ! Je suis Rihla</h2>
+              <h2 className="text-xl font-semibold tracking-tight">{agent.welcome}</h2>
               <p className="mt-1.5 max-w-sm text-balance text-sm text-muted-foreground">
-                Votre assistant voyage pour la Tunisie. Posez-moi vos questions en français, anglais, arabe ou en
-                dialecte tunisien.
+                {agent.tagline}
               </p>
               <div className="mt-6 flex max-w-lg flex-wrap justify-center gap-2">
                 {SUGGESTIONS.map((s) => (

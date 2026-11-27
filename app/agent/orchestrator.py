@@ -19,8 +19,8 @@ from app.agent.prompts import (
     FALLBACK_MESSAGES,
     OOD_MESSAGES,
     REFERENCE_LINES,
-    SYSTEM_PROMPT,
     build_user_prompt,
+    system_prompt_for,
     message_group,
 )
 from app.agent.tool_registry import ToolRegistry, ToolResult
@@ -86,8 +86,9 @@ class AgentOrchestrator:
         self.contexts = contexts or ContextStore()
         self.require_contact = get_settings().require_contact_details if require_contact is None else require_contact
 
-    async def process(self, user_message: str, session_id: str, db: AsyncSession) -> AgentResponse:
-        """Handle one user message end to end. LLM or tool failures never propagate."""
+    async def process(self, user_message: str, session_id: str, db: AsyncSession, industry: str | None = None) -> AgentResponse:
+        """Handle one user message end to end. LLM or tool failures never propagate.
+        `industry`: demo persona for this request (see prompts.INDUSTRIES); None = the AGENT_INDUSTRY setting."""
         started = time.perf_counter()
         settings = get_settings()
         nlp: NLPResult = await run_in_threadpool(self.nlp.analyze, user_message)
@@ -190,7 +191,7 @@ class AgentOrchestrator:
             if tool_result.data.get("status") == "need_contact":
                 reply, tokens = question_for(tool_result.data["missing_field"], group), 0  # one canned question, no LLM
             else:
-                reply, tokens = await self._format_reply(nlp, tool_result, history, language, group, settings, ctx.last_reference)
+                reply, tokens = await self._format_reply(nlp, tool_result, history, language, group, settings, ctx.last_reference, industry)
             if reference and reference not in reply:  # the customer must always get the number, whatever the LLM wrote
                 reply = f"{reply.rstrip()}\n\n{REFERENCE_LINES[group].format(reference=reference)}"
 
@@ -292,12 +293,13 @@ class AgentOrchestrator:
         self, nlp: NLPResult, tool_result: ToolResult, history: list[LLMMessage],
         language: str, group: str, settings,  # type: ignore[no-untyped-def]
         known_reference: str | None = None,
+        industry: str | None = None,
     ) -> tuple[str, int]:
         prompt = build_user_prompt(nlp, tool_result, history, language, known_reference)
         try:
             response = await self.llm.complete(
                 [LLMMessage("user", prompt)],
-                system_prompt=SYSTEM_PROMPT,
+                system_prompt=system_prompt_for(industry),
                 max_tokens=max(settings.llm_max_tokens, HOTEL_LIST_MAX_TOKENS) if tool_result.data.get("hotel_options") else settings.llm_max_tokens,
                 temperature=settings.llm_temperature,
             )
