@@ -4,10 +4,10 @@ from sqlalchemy import Boolean, CheckConstraint, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.database.models.base import Base, CreatedAtMixin, UUIDMixin
+from app.database.models.base import Base, OrgOwnedMixin, CreatedAtMixin, UUIDMixin
 
 
-class Destination(UUIDMixin, CreatedAtMixin, Base):
+class Destination(OrgOwnedMixin, UUIDMixin, CreatedAtMixin, Base):
     """Curated Tunisian destination. The LLM may only cite data stored here."""
 
     __tablename__ = "destinations"

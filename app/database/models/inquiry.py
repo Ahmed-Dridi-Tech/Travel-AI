@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.models.base import (
     Base,
+    OrgOwnedMixin,
     InquiryStatusEnum,
     InquiryTypeEnum,
     TimestampMixin,
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
     from app.database.models.conversation import Conversation
 
 
-class Inquiry(UUIDMixin, TimestampMixin, Base):
+class Inquiry(OrgOwnedMixin, UUIDMixin, TimestampMixin, Base):
     """Structured request extracted from a conversation; no real booking is made."""
 
     __tablename__ = "inquiries"

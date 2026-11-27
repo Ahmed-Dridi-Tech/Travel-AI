@@ -6,13 +6,13 @@ from typing import TYPE_CHECKING
 from sqlalchemy import CheckConstraint, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database.models.base import Base, CreatedAtMixin, UUIDMixin
+from app.database.models.base import Base, OrgOwnedMixin, CreatedAtMixin, UUIDMixin
 
 if TYPE_CHECKING:
     from app.database.models.message import Message
 
 
-class Feedback(UUIDMixin, CreatedAtMixin, Base):
+class Feedback(OrgOwnedMixin, UUIDMixin, CreatedAtMixin, Base):
     """Rating of a message: 1 = thumbs up, -1 = thumbs down."""
 
     __tablename__ = "feedback"

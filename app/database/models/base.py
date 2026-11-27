@@ -5,9 +5,11 @@ import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import DateTime, MetaData, func
+from sqlalchemy import DateTime, ForeignKey, MetaData, func
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from app.core.constants import DEMO_ORG_ID
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -66,6 +68,17 @@ class TimestampMixin(CreatedAtMixin):
         onupdate=utcnow,
         server_default=func.now(),
         nullable=False,
+    )
+
+
+class OrgOwnedMixin:
+    """The tenant that owns the row. Every query on such a table filters on it (see the repositories).
+
+    The Python-side default is the demo organization, so code that does not know about tenants yet (and the seed data
+    that predates them) keeps working; the application passes the real organization explicitly."""
+
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id"), index=True, default=DEMO_ORG_ID, nullable=False
     )
 
 

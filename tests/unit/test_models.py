@@ -21,13 +21,18 @@ def _col_default(model: type, column: str, ctx: object = None) -> object:
     return getattr(model, "__table__").c[column].default.arg(ctx)
 
 
-def test_five_tables_registered() -> None:
+def test_all_tables_registered() -> None:  # five original tables + the five Phase 1 tables
     assert set(Base.metadata.tables) == {
         "conversations",
         "messages",
         "inquiries",
         "destinations",
         "feedback",
+        "organizations",
+        "users",
+        "memberships",
+        "api_keys",
+        "audit_logs",
     }
 
 

@@ -5,14 +5,14 @@ from typing import TYPE_CHECKING
 from sqlalchemy import String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.database.models.base import Base, TimestampMixin, UUIDMixin
+from app.database.models.base import Base, OrgOwnedMixin, TimestampMixin, UUIDMixin
 
 if TYPE_CHECKING:
     from app.database.models.inquiry import Inquiry
     from app.database.models.message import Message
 
 
-class Conversation(UUIDMixin, TimestampMixin, Base):
+class Conversation(OrgOwnedMixin, UUIDMixin, TimestampMixin, Base):
     """A chat thread, identified externally by a client-generated session_id."""
 
     __tablename__ = "conversations"
