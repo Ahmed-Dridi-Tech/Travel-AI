@@ -13,3 +13,4 @@ httpx==0.28.1
 anthropic==2.3.0
 python-multipart==0.0.32
 twilio==9.13.0
+livekit-api==1.2.3

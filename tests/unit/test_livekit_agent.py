@@ -16,6 +16,12 @@ from livekit.agents import APIConnectionError, AgentSession, stt  # noqa: E402
 from app.voice_agent import livekit_agent as la  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def empty_voice_cache() -> None:
+    la._VOICE_CACHE.clear()  # rendered sentences are kept between calls: tests must not see each other's
+    la._WARMED = False
+
+
 # ------------------------------------------------------------------ pure helpers
 def test_spoken_text_strips_markdown_and_keeps_it_short() -> None:
     assert la.spoken_text("**Mardi** : 23 °C\n- *peu* nuageux") == "Mardi : 23 °C peu nuageux"
@@ -367,3 +373,144 @@ def test_the_warmed_whisper_engine_is_the_one_used_in_calls() -> None:
     engine = FakeWhisper()
     adapter = la.build_stt(object(), engine)  # type: ignore[arg-type]
     assert adapter._stt._engine is engine  # no model load on the first sentence
+
+
+def test_the_conversation_of_a_call_is_the_chat_session_named_by_the_room() -> None:
+    session = "550e8400-e29b-41d4-a716-446655440000"
+    assert la.chat_session_id(session) == session  # the web app names the room after the chat session: voice and text share a conversation
+    assert la.chat_session_id("playground-AbC123") == "playground-AbC123"  # any other room gets one of its own
+    assert len(la.chat_session_id("x" * 300)) == 128  # the column holds 128 characters
+
+
+# ------------------------------------------------------------------ warm-up: the first real call must not pay for lazy start-up work
+class _FakeWhisper:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.calls: list[tuple[int, int, int]] = []
+        self.error = error
+
+    def transcribe(self, path: str) -> Any:
+        import wave
+
+        if path.endswith(".mp3"):  # the pre-rendered greeting
+            assert Path(path).read_bytes() == b"mp3-bytes"
+            self.calls.append((0, 0, 0))
+        else:
+            with wave.open(path, "rb") as wav:
+                self.calls.append((wav.getframerate(), wav.getnframes(), wav.getnchannels()))
+        if self.error:
+            raise self.error
+        return None
+
+
+def _proc(whisper: Any = None) -> Any:
+    from types import SimpleNamespace
+
+    return SimpleNamespace(userdata={"whisper": whisper} if whisper is not None else {})
+
+
+@pytest.fixture
+def no_network_tts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """gTTS replaced by a fake that records what would have gone to Google; the voice cache starts empty."""
+    rendered: list[tuple[str, str]] = []
+
+    class FakeGTTS:
+        def __init__(self, text: str, lang: str, slow: bool = False) -> None:
+            rendered.append((lang, text))
+
+        def write_to_fp(self, fp: Any) -> None:
+            fp.write(b"mp3-bytes")
+
+    import gtts
+
+    monkeypatch.setattr(gtts, "gTTS", FakeGTTS)
+    monkeypatch.setattr(la, "_VOICE_CACHE", {})
+    monkeypatch.delenv("VOICE_TTS", raising=False)
+    monkeypatch.setattr(la, "env_key", lambda name: None)
+    return rendered
+
+
+def test_the_warmup_runs_a_silent_tenth_of_a_second_through_whisper_and_says_so(
+    caplog: pytest.LogCaptureFixture, no_network_tts: list[tuple[str, str]]
+) -> None:
+    whisper = _FakeWhisper()
+    with caplog.at_level("INFO", logger="rihla.voice"):
+        la.warmup(_proc(whisper))
+    assert whisper.calls[0] == (16000, 1600, 1)  # 0.1 s of mono silence
+    assert len(whisper.calls) == 2  # then the greeting's real speech, which runs the whole decoding path
+    assert any("warmup complete" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failing_silent_pass_never_breaks_the_worker(caplog: pytest.LogCaptureFixture, no_network_tts: list[tuple[str, str]]) -> None:
+    with caplog.at_level("INFO", logger="rihla.voice"):
+        la.warmup(_proc(_FakeWhisper(RuntimeError("boom"))))
+    assert any("warmup complete" in r.getMessage() for r in caplog.records)
+
+
+def test_without_local_whisper_the_warmup_still_completes(caplog: pytest.LogCaptureFixture, no_network_tts: list[tuple[str, str]]) -> None:
+    with caplog.at_level("INFO", logger="rihla.voice"):
+        la.warmup(_proc())
+    assert any("warmup complete" in r.getMessage() for r in caplog.records)
+
+
+def test_the_greeting_is_rendered_once_then_served_from_memory(no_network_tts: list[tuple[str, str]]) -> None:
+    la.warmup(_proc())
+    assert no_network_tts == [("fr", la.GREETING)]
+    assert la.render_speech(la.GREETING, "fr") == b"mp3-bytes" and la.render_speech(la.GREETING, "fr") == b"mp3-bytes"
+    assert no_network_tts == [("fr", la.GREETING)]  # every call after the warm-up skips the Google round trip
+    la.render_speech(la.GREETING, "en")
+    assert len(no_network_tts) == 2  # another language is another sentence
+
+
+def test_long_answers_are_not_kept_in_memory(no_network_tts: list[tuple[str, str]]) -> None:
+    la.render_speech("x" * 300, "fr")
+    la.render_speech("x" * 300, "fr")
+    assert len(no_network_tts) == 2
+
+
+def test_an_offline_start_only_skips_the_greeting_prerender(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+                                                            no_network_tts: list[tuple[str, str]]) -> None:
+    def offline(*_: Any, **__: Any) -> bytes:
+        raise OSError("no network")
+
+    monkeypatch.setattr(la, "render_speech", offline)
+    with caplog.at_level("INFO", logger="rihla.voice"):
+        la.warmup(_proc())
+    assert any("warmup complete" in r.getMessage() for r in caplog.records)
+
+
+def test_another_voice_provider_has_no_greeting_to_prerender(monkeypatch: pytest.MonkeyPatch, no_network_tts: list[tuple[str, str]]) -> None:
+    monkeypatch.setenv("VOICE_TTS", "cartesia")
+    la.warmup(_proc())
+    assert no_network_tts == []
+
+
+async def test_the_http_brain_opens_its_connection_to_the_api_before_the_first_sentence() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, json={"status": "ok"})
+
+    brain = la.HttpBrain("http://api.test", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await brain.warm_connections()
+    assert seen == ["/health"]
+
+
+async def test_connection_warming_never_raises() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    await la.HttpBrain("http://api.test", client=httpx.AsyncClient(transport=httpx.MockTransport(handler))).warm_connections()
+    await la.LocalBrain().warm_connections()  # nothing loaded yet: nothing to warm, no error
+
+
+def test_the_warmup_runs_once_per_worker_even_when_several_job_threads_start(no_network_tts: list[tuple[str, str]]) -> None:
+    import threading
+
+    whisper = _FakeWhisper()
+    threads = [threading.Thread(target=la.warmup, args=(_proc(whisper),)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(whisper.calls) == 2 and len(no_network_tts) == 1  # one silent pass + one speech pass, never two at once

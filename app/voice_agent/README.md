@@ -64,6 +64,20 @@ lk agent deploy app/voice_agent                 # later updates
 `lk agent create` builds the `Dockerfile` in this folder (only this folder is uploaded; `.env` is excluded) and writes
 `livekit.toml` next to it. Keys go in as `--secrets`, never into the image. `LIVEKIT_*` are injected by LiveKit Cloud.
 
+## Calling from the web app
+
+The mic button of the Next.js chat starts a call: the browser fetches a token from `GET /api/v1/voice/token?session_id=<id>`,
+joins the LiveKit room named after the chat session (`livekit-client`), publishes the microphone and plays the agent's voice.
+The agent uses the room name as its session id, so spoken and typed messages share one conversation; the chat reloads the
+stored turns while the call runs. Click again to hang up.
+
+* The token is signed with `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET`, lives `VOICE_TOKEN_TTL_SECONDS` (600),
+  allows joining one room and publishing the microphone only. The endpoint is public and limited to 10 tokens/minute per IP,
+  because every token can start a billable agent job.
+* `NEXT_PUBLIC_VOICE_MODE=livekit` (default) or `webspeech` (browser speech recognition only). With `livekit`, a 503 from
+  the token endpoint (LiveKit not configured) or a browser without `getUserMedia` falls back to Web Speech.
+* Restart the agent after updating: the session id used to be `voice-<room>`.
+
 ## Limits
 
 * On Windows each call runs in a thread of one worker: fine for demos, one call at a time (the weather/exchange HTTP clients are

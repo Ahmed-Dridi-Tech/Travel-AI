@@ -57,6 +57,29 @@ export function ChatView() {
     bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, loading]);
 
+  // The voice agent stores its turns server-side: add the stored messages the chat does not show yet.
+  const syncHistory = useCallback(() => {
+    if (!sessionId) return;
+    const id = sessionId;
+    rihlaApi
+      .getHistory(id)
+      .then((history) =>
+        setMessages((prev) => {
+          const shown = new Map<string, number>();
+          for (const m of prev) shown.set(`${m.role}|${m.content}`, (shown.get(`${m.role}|${m.content}`) ?? 0) + 1);
+          const added: ChatMessage[] = [];
+          for (const m of history.messages) {
+            const key = `${m.role}|${m.content}`;
+            const left = shown.get(key) ?? 0;
+            if (left > 0) shown.set(key, left - 1);
+            else added.push({ id: m.id, role: m.role, content: m.content, time: new Date(m.created_at) });
+          }
+          return added.length ? [...prev, ...added] : prev;
+        }),
+      )
+      .catch(() => undefined);
+  }, [sessionId]);
+
   const send = useCallback(
     async (text: string) => {
       const value = text.trim();
@@ -167,7 +190,13 @@ export function ChatView() {
         </div>
       </div>
 
-      <ChatInput disabled={loading || !sessionId} speechLang={SPEECH_LANG[language]} onSend={send} />
+      <ChatInput
+        disabled={loading || !sessionId}
+        speechLang={SPEECH_LANG[language]}
+        sessionId={sessionId}
+        onSend={send}
+        onVoiceActivity={syncHistory}
+      />
     </div>
   );
 }

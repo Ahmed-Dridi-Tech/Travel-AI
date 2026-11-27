@@ -28,6 +28,8 @@ import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -117,6 +119,12 @@ def spoken_text(text: str, limit: int = SPOKEN_LIMIT) -> str:
     return (cut[: ends[-1]] if ends else cut.rsplit(" ", 1)[0]).strip()
 
 
+def chat_session_id(room_name: str) -> str:
+    """The Rihla conversation of a call. The web app names the room after the chat session, so the voice turns land in the
+    same conversation as the typed ones; any other room (e.g. the LiveKit Playground) simply gets a conversation of its own."""
+    return room_name[:128]
+
+
 def tts_language(reply_language: str) -> str:
     """Voice language for a reply language ('tun_ar' -> 'ar', 'tun_lat' -> 'fr', anything unknown -> 'fr')."""
     return TTS_LANGUAGE.get(reply_language, "fr")
@@ -153,6 +161,26 @@ class LocalBrain:
 
         get_weather_service()
         get_exchange_service()
+        # the first analysis initialises lazy parts of the NLP stack (spaCy, scikit-learn, fastText)
+        self._orchestrator.nlp.analyze("Bonjour, je cherche un hôtel à Sousse du 1 au 10 décembre pour 2 personnes")
+
+    async def warm_connections(self) -> None:
+        """On the loop that will serve the call: open the LLM's TLS connection and the first database connection, so the
+        customer's first sentence does not pay for them. Nothing is stored and one output token is spent."""
+        from sqlalchemy import text
+
+        from app.integrations.llm.base import LLMMessage
+
+        if self._orchestrator is None:
+            return
+        async def database() -> None:
+            async with self._engine_for_this_loop().connect() as connection:
+                await connection.execute(text("SELECT 1"))
+
+        async def llm() -> None:
+            await self._orchestrator.llm.complete([LLMMessage("user", "ok")], system_prompt="Reply with ok.", max_tokens=1)
+
+        await asyncio.gather(database(), llm(), return_exceptions=True)  # a warm-up never fails a call
 
     def _engine_for_this_loop(self) -> Any:
         # NullPool: a call may run on a different event loop than the one that built the engine (Windows threads).
@@ -184,6 +212,11 @@ class HttpBrain:
 
         self._url = api_url.rstrip("/") + "/api/v1/chat"
         self._client = client or httpx.AsyncClient(timeout=timeout)
+
+    async def warm_connections(self) -> None:
+        """Open the connection to the API (TLS included) before the first sentence."""
+        with contextlib.suppress(Exception):
+            await self._client.get(self._url.removesuffix("/api/v1/chat") + "/health")
 
     async def reply(self, text: str, session_id: str) -> ReplyResult:
         response = await self._client.post(self._url, json={"session_id": session_id, "message": text})
@@ -288,21 +321,34 @@ class GTTSVoice(tts.TTS):
         return _GTTSStream(tts=self, input_text=text, conn_options=conn_options, language=self._language)
 
 
+_VOICE_CACHE: dict[tuple[str, str], bytes] = {}  # (language, text) -> mp3: the greeting is the same on every call
+_VOICE_CACHE_MAX = 64
+
+
+def render_speech(text: str, language: str) -> bytes:
+    """gTTS audio for a sentence (a network round trip of 0.5-2 s); repeated sentences come from memory."""
+    key = (language, text)
+    cached = _VOICE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    from gtts import gTTS
+
+    buffer = io.BytesIO()
+    gTTS(text=text, lang=language, slow=False).write_to_fp(buffer)
+    audio = buffer.getvalue()
+    if len(text) <= 200 and len(_VOICE_CACHE) < _VOICE_CACHE_MAX:
+        _VOICE_CACHE[key] = audio
+    return audio
+
+
 class _GTTSStream(tts.ChunkedStream):
     def __init__(self, *, tts: GTTSVoice, input_text: str, conn_options: APIConnectOptions, language: str) -> None:
         super().__init__(tts=tts, input_text=input_text, conn_options=conn_options)
         self._language = language  # fixed when the sentence is submitted, so a later language change cannot re-voice it
 
     async def _run(self, output_emitter: tts.AudioEmitter) -> None:
-        def render() -> bytes:
-            from gtts import gTTS
-
-            buffer = io.BytesIO()
-            gTTS(text=self._input_text, lang=self._language, slow=False).write_to_fp(buffer)
-            return buffer.getvalue()
-
         try:
-            audio = await asyncio.to_thread(render)
+            audio = await asyncio.to_thread(render_speech, self._input_text, self._language)
         except Exception as exc:  # noqa: BLE001 - gTTS raises assorted network/parse errors
             raise APIConnectionError(f"gTTS failed: {type(exc).__name__}") from exc
         output_emitter.initialize(request_id=utils.shortuuid(), sample_rate=24000, num_channels=1, mime_type="audio/mpeg")
@@ -385,7 +431,65 @@ class RihlaVoiceAgent(Agent):
 
 
 # ----------------------------------------------------------------------------------------------- worker
-server = AgentServer(initialize_process_timeout=240.0)  # the NLP models take 20-45 s to load
+# The NLP models take 20-45 s to load. LiveKit keeps 8 idle job runners in `start` mode, each loading its own VAD: on one
+# machine that saturates the CPU at start-up and delays the first call, so keep 2 ready (VOICE_IDLE_PROCESSES to change).
+server = AgentServer(initialize_process_timeout=240.0, num_idle_processes=int(os.environ.get("VOICE_IDLE_PROCESSES") or 2))
+
+
+_WARMUP_LOCK = threading.Lock()  # on Windows several job threads share one Whisper model, which cannot run two passes at once
+_WARMED = False
+
+
+def warmup(proc: JobProcess) -> None:
+    """One silent pass through the parts that initialise lazily, so the first real call is not the one that pays:
+    Whisper (0.1 s of silence), the NLP stack (in `brain.warm`), and the greeting's audio (gTTS, kept in memory).
+    Each step is independent and a failure only costs the warm-up, never the worker. The LLM and database connections
+    belong to the event loop of the call, so they are opened there (see `entrypoint`)."""
+    global _WARMED
+    with _WARMUP_LOCK:
+        if _WARMED:
+            logger.info("warmup complete (already warm)")
+            return
+        _warm_components(proc)
+        _WARMED = True
+
+
+def _warm_components(proc: JobProcess) -> None:
+    started = time.perf_counter()
+    whisper = proc.userdata.get("whisper")
+    if whisper is not None:
+        path = Path(tempfile.gettempdir()) / f"rihla-warmup-{utils.shortuuid()}.wav"
+        try:
+            with wave.open(str(path), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(16000)
+                wav.writeframes(bytes(3200))  # 0.1 s of silence
+            whisper.transcribe(str(path))
+        except Exception as exc:  # noqa: BLE001 - silence may be rejected or hallucinated on: the model is warm either way
+            logger.info("warmup: silent Whisper pass ended with %s: %s (the model is loaded either way)", type(exc).__name__, exc)
+        finally:
+            path.unlink(missing_ok=True)
+    if build_tts_name() == "gtts":
+        try:
+            greeting = render_speech(GREETING, tts_language(FALLBACK_LANGUAGE))
+        except Exception as exc:  # noqa: BLE001 - offline at start-up: the greeting is rendered on the first call as before
+            logger.warning("warmup: could not pre-render the greeting (%s)", type(exc).__name__)
+        else:
+            if whisper is not None:  # silence can end before decoding starts; real speech runs the whole path once
+                speech = Path(tempfile.gettempdir()) / f"rihla-warmup-{utils.shortuuid()}.mp3"
+                try:
+                    speech.write_bytes(greeting)
+                    whisper.transcribe(str(speech))
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("warmup: speech pass ended with %s: %s", type(exc).__name__, exc)
+                finally:
+                    speech.unlink(missing_ok=True)
+    logger.info("warmup complete (%.1f s)", time.perf_counter() - started)
+
+
+def build_tts_name() -> str:
+    return (os.environ.get("VOICE_TTS") or ("cartesia" if env_key("CARTESIA_API_KEY") else "gtts")).lower()
 
 
 def prewarm(proc: JobProcess) -> None:
@@ -399,6 +503,7 @@ def prewarm(proc: JobProcess) -> None:
         from app.integrations.stt import get_whisper_stt
 
         proc.userdata["whisper"] = get_whisper_stt()  # loads the model and imports numba/torch now, not mid-call
+    warmup(proc)
 
 
 server.setup_fnc = prewarm
@@ -406,17 +511,20 @@ server.setup_fnc = prewarm
 
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
-    session_id = f"voice-{ctx.room.name}"[:128]  # one Rihla conversation per room; it shows up on the dashboard
+    session_id = chat_session_id(ctx.room.name)  # one Rihla conversation per room; it shows up on the dashboard
     voice = build_tts()
+    brain = ctx.proc.userdata["brain"]
+    warming = asyncio.create_task(brain.warm_connections())  # runs while the session starts and the greeting plays
     session = AgentSession(
         stt=build_stt(ctx.proc.userdata["vad"], ctx.proc.userdata.get("whisper")),
         vad=ctx.proc.userdata["vad"],
         tts=voice,
         turn_handling=TURN_HANDLING,  # type: ignore[arg-type]
     )
-    await session.start(agent=RihlaVoiceAgent(ctx.proc.userdata["brain"], voice, session_id), room=ctx.room)
+    await session.start(agent=RihlaVoiceAgent(brain, voice, session_id), room=ctx.room)
     set_voice_language(voice, FALLBACK_LANGUAGE)
     await session.say(GREETING)
+    await warming
 
 
 def main() -> None:

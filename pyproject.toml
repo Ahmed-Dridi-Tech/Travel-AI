@@ -21,6 +21,7 @@ dependencies = [
     "anthropic>=0.40",
     "python-multipart>=0.0.9",  # audio upload on POST /api/v1/voice/transcribe
     "twilio>=9.0",  # WhatsApp confirmation when an inquiry is approved
+    "livekit-api>=1.0",  # room tokens for the browser voice call (GET /api/v1/voice/token)
 ]
 
 [project.optional-dependencies]
