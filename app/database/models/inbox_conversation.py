@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, String, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -53,6 +53,7 @@ class InboxConversation(UUIDMixin, TimestampMixin, Base):
     first_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True, default=None)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    ai_paused: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))  # a person has the case: the assistant stays quiet
     sla_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)  # stored; no alerting yet
     tags: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     extra: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, default=dict, server_default=text("'{}'::jsonb"))

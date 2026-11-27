@@ -1,14 +1,48 @@
 # Rihla — Project Status
 
-**As of:** 2026-11-28 · **Current phase:** Phase 4 complete (human operations inbox) → next: Phase 5, Integrations + Industry Packs
-**Branch:** `main` · Phase 4 = 1 commit (`git log --oneline`)
+**As of:** 2026-11-28 · **Current phase:** Phase 5 complete (integrations + industry packs) → next: Phase 6, Visual Workflow Builder, Usage Metering, Production Monitoring
+**Branch:** `main` · Phase 5 = 1 commit (`git log --oneline`), not pushed
 
 ## Tests
-`pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1338 collected → 1337 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
-- Before Phase 4: 1215. Phase 4 added **123**, all in `tests/test_phase4.py`: creating a conversation from an inquiry and mirroring the chat (idempotent, reopening), messages and internal notes, assignment, resolve and takeover (including the workflow it cancels), listing (filters, search, paging, order, organization scoping), the customer timeline, teams, tasks (service, routes, and the tasks a workflow makes through the outbox), roles and tenant isolation on every route, and the whole inbox end to end with the real NLP and a real chat turn. A deliberate break of the organization scoping in `get_conversation` is caught by 3 of them.
-- The earlier suite passes; the only edit to an old test is the table list in `test_models.py`.
-- Frontend: `tsc` and `next lint` clean. Run end to end against the live API and the Next server (a throwaway organization filled by a **real chat** that recorded an inquiry): the inbox list and split view, reply, internal note, assign, take over, resolve, the Ouvert/Assigné/Résolu tabs, teams (create, add a member), the tasks board (create, move across the three columns), mobile widths, an empty console. Test data removed.
-- Gaps: no frontend unit tests; no test with two real agents acting at once (the rows are locked, not raced); **the pgvector code path (Phase 2) has still never run on a real pgvector**.
+`pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1550 collected → 1549 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
+- Before Phase 5: 1338. Phase 5 added **208** in `tests/test_phase5.py`: the AI pause (takeover, resume, resolve, fixed fr/en/ar message, no NLP/LLM while paused, HTTP routes and roles), WhatsApp providers (log, Twilio and BuzzBip over a mocked httpx transport, credentials never in an error or a log, factory, outbox retry), the calendar (log provider, Google stub, factory, the `create_calendar_event` workflow action), industry packs (registry, public API), the healthcare tools (keyword triage, disclaimer on every triage in every language, no LLM, clinic info, appointment booking, routing), whole conversations with the real NLP, and agent versions that name a pack.
+- Existing tests edited only for legitimate changes (new enum value, new tools in the registry, Phase 3 logger name and BuzzBip expectation, Phase 4 takeover events).
+- Migrations: three new (`f6c2d0a8b4e5` ai_paused, `a7d3e1b9c5f6` industry_pack, `b8e4f2c0d6a7` inquiry type `appointment`), round trip proven, `alembic check` clean. Head = `b8e4f2c0d6a7`.
+- Frontend: `tsc` and `next lint` clean.
+
+## What Phase 5 delivered
+- **AI pause on takeover:** `inbox_conversations.ai_paused`. Takeover sets it and adds the system message "Un agent humain a pris en charge cette conversation. L'assistant IA est mis en pause." The orchestrator checks it first, before the NLP pipeline: a paused session gets a fixed fr/en/ar message, 0 tokens, and the customer's message is still stored and shown to the agent. `POST /conversations/{id}/resume-ai` (operator+) adds "L'assistant IA a repris."; resolving also resumes.
+- **WhatsApp provider abstraction** (`app/integrations/whatsapp_providers/`): `log` (default), `twilio` (REST over httpx), `buzzbip`; `WHATSAPP_PROVIDER` selects. The outbox uses it. Errors are scrubbed of credentials.
+- **Calendar** (`app/integrations/calendar/`): `log` provider and a Google stub; workflow action `create_calendar_event` (not idempotent).
+- **Industry packs** (`app/industry_packs/`): hospitality (6 tools) and healthcare (appointment booking, clinic info, symptom triage, emergency numbers). `GET /api/v1/industry-packs` and `/{name}` are public; `AgentVersion.industry_pack`; the dashboard version form has a pack selector.
+- **Healthcare:** triage is keyword matching only, never an LLM, and always ends with the disclaimer; emergency numbers 190 / 197 / 198 / 193; appointments become `appointment` inquiries awaiting approval, with an inbox conversation and workflow.
+
+## Deviations from the Phase 5 brief (and why)
+| Brief | Done | Why |
+|---|---|---|
+| Pack tool names | the real registry names (`flight_inquiry`, `faq`), plus `create_inquiry` through `effective_tools()` | otherwise a pack agent could collect a request and never save it |
+| Healthcare intents from the classifier | a keyword router, used only by agents with explicit healthcare tools | the classifier has no such intents; other agents are unchanged |
+| LLM-formatted answers | fixed `direct_reply` texts for triage, emergency, clinic and appointment | medical text must not come from a model |
+| Appointment details | name, phone and preferred time through the existing contact collection | no date of birth collected |
+| Twilio provider | httpx REST; the older SDK `WhatsAppService` (approval confirmation, `notify_customer`) is untouched | smaller change; both coexist |
+| (not in brief) | enum value `appointment` and its migration | the inquiry type is a PostgreSQL enum |
+
+## Known limitations
+| Sev | Item |
+|---|---|
+| Med | **BuzzBip is untested against the real API**: the request shape follows the brief and mocks only |
+| Med | **Google Calendar is a stub** (raises with a clear message; Phase 6); use `CALENDAR_PROVIDER=log` |
+| Med | **`CLINIC_*` settings are global** environment values, not per organization (per-org in Phase 6) |
+| Med | **No real-time push**: the inbox and the board still poll |
+| Med | An agent's reply from the inbox is stored but the web chat does not read it back; WhatsApp delivery depends on the provider and a connected inbound channel |
+| Low | `http_webhook` is still a stub; no SLA alerting; pgvector path never run on a real pgvector |
+
+## Next
+**Phase 6 — Visual Workflow Builder, Usage Metering, Production Monitoring** (plus per-organization clinic config and a real Google Calendar).
+
+---
+
+# Phase 4 (kept for reference)
 
 ## What Phase 4 delivered
 - **Models + migration `e5b1c9d7f3a4`** (applied, round trip proven, `alembic check` clean; its downgrade also drops the enum types): `teams`, `team_members`, `inbox_conversations`, `inbox_messages`, `tasks`, and `inquiries.inbox_conversation_id`.

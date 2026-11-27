@@ -64,7 +64,7 @@ def _out(c: InboxConversation, users: dict[uuid.UUID, str], teams: dict[uuid.UUI
         assigned_to_user_id=c.assigned_to_user_id, assigned_to_user_name=users.get(c.assigned_to_user_id) if c.assigned_to_user_id else None,
         assigned_to_team_id=c.assigned_to_team_id, assigned_to_team_name=teams.get(c.assigned_to_team_id) if c.assigned_to_team_id else None,
         subject=c.subject, customer_name=c.customer_name, customer_phone=c.customer_phone, customer_email=c.customer_email,
-        first_message_at=c.first_message_at, last_message_at=c.last_message_at, resolved_at=c.resolved_at, sla_due_at=c.sla_due_at, tags=list(c.tags or []),
+        first_message_at=c.first_message_at, last_message_at=c.last_message_at, resolved_at=c.resolved_at, sla_due_at=c.sla_due_at, ai_paused=c.ai_paused, tags=list(c.tags or []),
         created_at=c.created_at,
         last_message=MessagePreview(sender_type=preview.sender_type.value, content=preview.content[:200], is_internal=preview.is_internal) if preview else None,
     )
@@ -177,6 +177,17 @@ async def takeover(conversation_id: uuid.UUID, member: Membership = Depends(oper
     except SERVICE_ERRORS as exc:
         raise http_error(exc) from exc
     await _audit(db, "inbox.conversation.takeover", member, conversation.id)
+    return (await _outs(db, [conversation]))[0]
+
+
+@router.post("/conversations/{conversation_id}/resume-ai", response_model=ConversationOut)
+async def resume_ai(conversation_id: uuid.UUID, member: Membership = Depends(operator_up), db: AsyncSession = Depends(get_db)) -> ConversationOut:
+    """Gives the conversation back to the assistant (after a takeover paused it)."""
+    try:
+        conversation = await conversation_service.resume_ai(db, member.organization_id, conversation_id, member.user_id)
+    except SERVICE_ERRORS as exc:
+        raise http_error(exc) from exc
+    await _audit(db, "inbox.conversation.ai_resumed", member, conversation.id)
     return (await _outs(db, [conversation]))[0]
 
 

@@ -392,7 +392,8 @@ async def test_takeover_assigns_the_agent_and_marks_the_inquiry_handled(shop: Sh
     await svc.human_takeover(shop.db, shop.org_id, conversation.id, agent.id)
     await shop.db.refresh(inquiry)
     assert (conversation.assigned_to_user_id, conversation.status) == (agent.id, ConversationStatusEnum.ASSIGNED) and inquiry.status == InquiryStatusEnum.HANDLED
-    assert (await thread(shop.db, conversation))[-1].content == "Human agent Mariem Trabelsi has taken over this conversation."
+    events = [m.content for m in await thread(shop.db, conversation) if m.sender_type == SenderTypeEnum.SYSTEM]
+    assert events[-2:] == ["Human agent Mariem Trabelsi has taken over this conversation.", svc.AI_PAUSED_EVENT]
 
 
 async def test_takeover_of_an_approved_inquiry_marks_it_handled(shop: Shop) -> None:

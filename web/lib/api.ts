@@ -1,6 +1,6 @@
 /** Typed client for the Rihla FastAPI backend (chat) and the dashboard proxy (analytics). */
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export type LanguageCode = "fr" | "en" | "ar" | "tun_ar" | "tun_lat" | "unknown";
 

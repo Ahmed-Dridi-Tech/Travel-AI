@@ -39,11 +39,6 @@ def backoff_seconds(attempt_count: int) -> float:
     return BACKOFF_BASE_SECONDS * 2 ** max(attempt_count - 1, 0)
 
 
-def _mask(phone: Any) -> str:
-    text = str(phone or "")
-    return f"***{text[-4:]}" if len(text) > 4 else "***"
-
-
 class OutboxProcessor:
     """Polls the outbox every `poll_seconds` and delivers the events that are due."""
 
@@ -131,17 +126,20 @@ class OutboxProcessor:
 
     # ------------------------------------------------------------------ the handlers
     async def _send_whatsapp(self, db: AsyncSession, event: OutboxEvent) -> None:
-        """WHATSAPP_PROVIDER decides: "log" writes the message to the log (nothing is sent; the default), "buzzbip" is Phase 5."""
-        provider = get_settings().whatsapp_provider.strip().lower()
+        """Sends the message through the provider WHATSAPP_PROVIDER names (log | twilio | buzzbip). An event with a `body` is a plain text,
+        otherwise it is the template `template` with `variables`. Any provider error (or an unknown provider) fails the event, which the
+        loop above retries with a back-off and finally gives up on."""
+        from app.integrations.whatsapp_providers import get_whatsapp_provider
+
         payload = event.payload or {}
-        if provider == "log":
-            logger.info(
-                "WhatsApp (log provider) to %s: template=%s variables=%s", _mask(payload.get("phone")), payload.get("template"), payload.get("variables", {}),
-            )
-            return
-        if provider == "buzzbip":
-            raise NotImplementedError("the BuzzBip WhatsApp provider arrives in Phase 5")
-        raise ValueError(f"unknown WHATSAPP_PROVIDER {provider!r}")
+        phone = payload.get("phone")
+        if not phone:
+            raise ValueError("the WhatsApp event has no phone number")
+        provider = get_whatsapp_provider()
+        if payload.get("body"):
+            await provider.send_message(str(phone), str(payload["body"]))
+        else:
+            await provider.send_template(str(phone), str(payload.get("template") or ""), payload.get("variables") or {})
 
     async def _handle_task(self, db: AsyncSession, event: OutboxEvent) -> None:
         """A workflow's `create_task` step: makes the task in the event's own transaction, so the task and the event's `delivered` status

@@ -29,6 +29,7 @@ export interface Conversation {
   customer_email: string | null;
   last_message_at: string | null;
   resolved_at: string | null;
+  ai_paused: boolean;
   tags: string[];
   created_at: string;
   last_message: MessagePreview | null;
@@ -141,6 +142,7 @@ export const inboxApi = {
   sendMessage: (orgId: string, id: string, content: string, isInternal: boolean) =>
     request<InboxMessage>(`${base(orgId)}/conversations/${id}/messages`, send("POST", { content, is_internal: isInternal })),
   resolve: (orgId: string, id: string) => request<Conversation>(`${base(orgId)}/conversations/${id}/resolve`, send("POST")),
+  resumeAi: (orgId: string, id: string) => request<Conversation>(`${base(orgId)}/conversations/${id}/resume-ai`, send("POST")),
   takeover: (orgId: string, id: string) => request<Conversation>(`${base(orgId)}/conversations/${id}/takeover`, send("POST")),
   setPriority: (orgId: string, id: string, priority: Priority) =>
     request<Conversation>(`${base(orgId)}/conversations/${id}/priority`, send("PATCH", { priority })),

@@ -14,6 +14,7 @@ from app.agent.tool_registry import TOOL_REGISTRY
 from app.core.constants import INDUSTRIES
 from app.database.models import Agent, AgentVersion, KnowledgeBase
 from app.database.models.base import utcnow
+from app.industry_packs.registry import get_pack, list_packs
 from app.services import audit_service
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 
@@ -103,6 +104,7 @@ class AgentService:
         knowledge_base_ids: list[uuid.UUID] | None = None,
         created_by: uuid.UUID | None = None,
         memory_config: dict[str, Any] | None = None,
+        industry_pack: str | None = None,
     ) -> AgentVersion:
         """Always a new version, numbered one above the highest (published or not), unpublished."""
         instructions = instructions.strip()
@@ -116,6 +118,9 @@ class AgentService:
         language_config = validate_language_config(language_config)
         tool_config = validate_tool_config(tool_config)
         memory_config = validate_memory_config(memory_config)
+        industry_pack = (industry_pack or "").strip() or None
+        if industry_pack is not None and get_pack(industry_pack) is None:
+            raise InvalidInputError(f"unknown industry pack {industry_pack!r}: use one of {', '.join(p.name for p in list_packs())}")
         kb_ids = list(dict.fromkeys(knowledge_base_ids or []))
         if kb_ids:  # a version may only use the organization's own knowledge bases
             own = set(
@@ -129,7 +134,7 @@ class AgentService:
         ).scalar()
         version = AgentVersion(
             agent_id=agent.id, organization_id=org_id, version_number=(latest or 0) + 1, instructions=instructions, greeting=greeting,
-            language_config=language_config, tool_config=tool_config, memory_config=memory_config,
+            language_config=language_config, tool_config=tool_config, memory_config=memory_config, industry_pack=industry_pack,
             knowledge_base_ids=[str(i) for i in kb_ids], published_at=None,
         )
         db.add(version)

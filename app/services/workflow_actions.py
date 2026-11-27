@@ -13,6 +13,7 @@ against (db, execution, params)."""
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -118,6 +119,32 @@ async def handle_http_webhook(db: AsyncSession, execution: WorkflowExecution, pa
     return {"outbox_event_id": str(event.id), "status": "queued"}
 
 
+async def handle_create_calendar_event(db: AsyncSession, execution: WorkflowExecution, params: dict[str, Any]) -> dict[str, Any]:
+    """Books an event through the CALENDAR_PROVIDER (the default only logs it and returns a mock event). `params`: `title`, `start` (ISO
+    date-time) or `start_in_hours` (from now), `duration_minutes` (default 30), `attendee_email`, `description`. A bad parameter, an unknown
+    provider or a provider that is not built yet (Google, until Phase 6) is a permanent failure: retrying cannot fix it."""
+    from datetime import timedelta
+
+    from app.integrations.calendar import get_calendar_provider
+
+    try:
+        if params.get("start"):
+            start = datetime.fromisoformat(str(params["start"]))
+        else:
+            start = utcnow() + timedelta(hours=float(params.get("start_in_hours", 24)))
+        minutes = max(int(params.get("duration_minutes", 30)), 5)
+    except (ValueError, TypeError) as exc:
+        raise PermanentError(f"bad calendar parameters: {exc}") from exc
+    try:
+        event = await get_calendar_provider().create_event(
+            str(params.get("title") or "Rendez-vous"), start, start + timedelta(minutes=minutes), params.get("attendee_email") or None,
+            str(params["description"]) if params.get("description") else None,
+        )
+    except (NotImplementedError, ValueError) as exc:
+        raise PermanentError(str(exc)) from exc
+    return {"event": event, "status": "created"}
+
+
 # ------------------------------------------------------------------ the steps of the built-in "Inquiry Approval" workflow
 async def handle_inquiry_create(db: AsyncSession, execution: WorkflowExecution, params: dict[str, Any]) -> dict[str, Any]:
     """The inquiry was recorded by the agent before the workflow started: this step confirms it is there."""
@@ -179,6 +206,7 @@ ACTION_HANDLERS: dict[str, Handler] = {
     "update_inquiry_status": _adapt(handle_update_inquiry_status),
     "create_task": _adapt(handle_create_task),
     "http_webhook": _adapt(handle_http_webhook),
+    "create_calendar_event": _adapt(handle_create_calendar_event),
     "inquiry.create": _adapt(handle_inquiry_create),
     "notification.internal": _adapt(handle_notification_internal),
     "inquiry.notify_customer": _adapt(handle_notify_customer),
@@ -187,4 +215,4 @@ ACTION_HANDLERS: dict[str, Handler] = {
 
 # Safe to run a second time after a crash: what they write is committed together with the step, so a step that did not complete
 # left nothing behind. Only a handler that sends something from inside the step is not on this list.
-IDEMPOTENT_ACTIONS = frozenset(ACTION_HANDLERS) - {"inquiry.notify_customer"}
+IDEMPOTENT_ACTIONS = frozenset(ACTION_HANDLERS) - {"inquiry.notify_customer", "create_calendar_event"}  # a real calendar would get the event twice

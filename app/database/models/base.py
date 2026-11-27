@@ -96,6 +96,7 @@ class InquiryTypeEnum(str, enum.Enum):
     HOTEL = "hotel"
     PACKAGE = "package"
     OTHER = "other"
+    APPOINTMENT = "appointment"  # a medical appointment request (healthcare pack)
 
 
 class InquiryStatusEnum(str, enum.Enum):

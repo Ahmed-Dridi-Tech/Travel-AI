@@ -60,6 +60,12 @@ REFERENCE_LINES = {
     "en": "Your reference number: {reference} (quote it to your advisor).",
     "ar": "رقم مرجع طلبك: {reference} (قدّمه لمستشارك).",
 }
+# What the customer is told while a person has taken the conversation over (no LLM, no NLP: the assistant stays quiet).
+PAUSED_MESSAGES = {
+    "fr": "Un agent de notre équipe prend en charge votre demande. Vous serez contacté(e) très prochainement.",
+    "en": "A member of our team has taken over your request. You will be contacted very soon.",
+    "ar": "سيتولى أحد أعضاء فريقنا طلبك. سيتم التواصل معك قريباً.",
+}
 FALLBACK_MESSAGES = {
     "fr": "Je rencontre une difficulté technique. Puis-je vous rappeler ?",
     "en": "I'm experiencing a technical issue. Can I call you back?",

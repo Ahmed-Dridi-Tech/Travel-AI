@@ -109,8 +109,20 @@ class Settings(BaseSettings):
     require_contact_details: bool = True
 
     # Phase 3: the outbox processor delivers queued events (WhatsApp messages, workflow starts and delays) with retries.
-    # WHATSAPP_PROVIDER: "log" (only logs the message: the default) | "buzzbip" (Phase 5, not implemented yet).
+    # WHATSAPP_PROVIDER: "log" (only logs the message: the default) | "twilio" | "buzzbip".
     whatsapp_provider: str = "log"
+    buzzbip_api_key: str | None = None  # required when WHATSAPP_PROVIDER=buzzbip; never logged
+    buzzbip_api_url: str = "https://api.buzzbip.com/v1"
+    # Calendar: "log" (the default: logs the call, returns a mock event) | "google" (a stub until Phase 6).
+    calendar_provider: str = "log"
+    google_calendar_id: str | None = None
+    google_service_account_json: str | None = None
+    # The clinic of the healthcare pack: one global configuration for now (per-organization settings come in Phase 6).
+    clinic_name: str = "Clinique"
+    clinic_address: str = "Non configuré"
+    clinic_phone: str = "Non configuré"
+    clinic_hours: str = "Non configuré"
+    clinic_specialties: str = ""  # comma-separated
     outbox_enabled: bool = True
     outbox_poll_seconds: float = 10.0
     outbox_batch_size: int = 20

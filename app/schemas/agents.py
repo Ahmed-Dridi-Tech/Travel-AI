@@ -36,6 +36,7 @@ class VersionCreate(BaseModel):
     tool_config: dict[str, Any] = Field(default_factory=dict)
     memory_config: dict[str, Any] = Field(default_factory=dict)
     knowledge_base_ids: list[uuid.UUID] = Field(default_factory=list)
+    industry_pack: str | None = Field(default=None, max_length=32, description="hospitality | healthcare | none: its tools, prompt and language apply")
 
 
 class VersionOut(BaseModel):
@@ -51,6 +52,8 @@ class VersionOut(BaseModel):
     tool_config: dict[str, Any]
     memory_config: dict[str, Any]
     knowledge_base_ids: list[Any]
+    industry_pack: str | None = None
+    effective_tools: list[str] = Field(default_factory=list)  # what the agent can really use: the pack's tools merged in (every tool when none is set)
     published_at: datetime | None
     published_by: uuid.UUID | None
     evaluation_score: float | None

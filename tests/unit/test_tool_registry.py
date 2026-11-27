@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from app.agent.tool_registry import DEMO_NOTE, INTENT_TO_TOOL, ToolRegistry
+from app.agent.tool_registry import DEMO_NOTE, HEALTHCARE_TOOLS, INTENT_TO_TOOL, TOOL_REGISTRY, ToolRegistry
 from app.integrations.exchange import ExchangeResult
 from app.integrations.weather import CityNotFoundError, WeatherResult, WeatherServiceError
 from app.nlp.entity_extractor import DateEntity, EntityResult
@@ -185,7 +185,8 @@ async def test_routing_covers_all_eight_intents() -> None:
         "flight_inquiry": "submit_flight_inquiry", "hotel_inquiry": "submit_hotel_inquiry",
         "travel_faq": "get_faq_answer", "smalltalk": "none", "out_of_domain": "none",
     }
-    assert set(INTENT_TO_TOOL) == set(expected)
+    healthcare = {t for n in HEALTHCARE_TOOLS for t in TOOL_REGISTRY[n].intent_triggers}  # the clinic pack's intents come from its own keyword router
+    assert set(INTENT_TO_TOOL) - healthcare == set(expected)
     reg = registry()
     entities = EntityResult(destinations=["djerba"])
     for intent, tool in expected.items():

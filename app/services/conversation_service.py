@@ -15,6 +15,7 @@ from app.core.phone import normalize_phone
 from app.database.models import (
     ChannelEnum,
     ContentTypeEnum,
+    Conversation,
     ConversationPriorityEnum,
     ConversationStatusEnum,
     InboxConversation,
@@ -38,7 +39,12 @@ from app.services.pagination import Page, clamp, like_pattern
 MAX_MESSAGE_CHARS = 10_000
 MAX_TAGS = 20
 MAX_TAG_CHARS = 40
-INQUIRY_LABELS = {InquiryTypeEnum.FLIGHT: "Vol", InquiryTypeEnum.HOTEL: "Hôtel", InquiryTypeEnum.PACKAGE: "Voyage organisé", InquiryTypeEnum.OTHER: "Demande"}
+INQUIRY_LABELS = {
+    InquiryTypeEnum.FLIGHT: "Vol", InquiryTypeEnum.HOTEL: "Hôtel", InquiryTypeEnum.PACKAGE: "Voyage organisé", InquiryTypeEnum.OTHER: "Demande",
+    InquiryTypeEnum.APPOINTMENT: "Rendez-vous",
+}
+AI_PAUSED_EVENT = "Un agent humain a pris en charge cette conversation. L'assistant IA est mis en pause."
+AI_RESUMED_EVENT = "L'assistant IA a repris."
 CLOSED_STATUSES = (ConversationStatusEnum.RESOLVED, ConversationStatusEnum.CLOSED)
 
 
@@ -281,6 +287,7 @@ async def resolve_conversation(db: AsyncSession, org_id: uuid.UUID, conversation
     if conversation.status in CLOSED_STATUSES:
         raise ConflictError(f"This conversation is already {conversation.status.value}")
     conversation.status, conversation.resolved_at = ConversationStatusEnum.RESOLVED, utcnow()
+    conversation.ai_paused = False  # the case is closed: if the customer writes again, the assistant answers (and the case reopens)
     await _event(db, conversation, f"Resolved by {await _user_name(db, resolved_by_user_id)}", event="resolved", by=str(resolved_by_user_id) if resolved_by_user_id else None)
     return conversation
 
@@ -303,7 +310,36 @@ async def human_takeover(db: AsyncSession, org_id: uuid.UUID, conversation_id: u
     await _event(
         db, conversation, f"Human agent {await _user_name(db, agent_user_id)} has taken over this conversation.", event="takeover", user_id=str(agent_user_id)
     )
+    if not conversation.ai_paused:
+        conversation.ai_paused = True  # the customer is told a person has the case, and the assistant answers nothing until it is resumed
+        await _event(db, conversation, AI_PAUSED_EVENT, event="ai_paused")
     return conversation
+
+
+async def resume_ai(db: AsyncSession, org_id: uuid.UUID, conversation_id: uuid.UUID, resumed_by: uuid.UUID | None = None) -> InboxConversation:
+    """Gives the conversation back to the assistant. Resuming a conversation that is not paused changes (and writes) nothing."""
+    conversation = await get_conversation(db, org_id, conversation_id, for_update=True)
+    if conversation.ai_paused:
+        conversation.ai_paused = False
+        await _event(db, conversation, AI_RESUMED_EVENT, event="ai_resumed", by=str(resumed_by) if resumed_by else None)
+    return conversation
+
+
+async def is_ai_paused(db: AsyncSession, org_id: uuid.UUID, session_id: str) -> bool:
+    """Has a person taken over the conversation of this chat session? One indexed lookup (the chat's own conversation, then the inbox
+    conversations that mirror it); False for a session that has no inbox conversation."""
+    found = (
+        await db.execute(
+            select(InboxConversation.id)
+            .join(Conversation, Conversation.id == InboxConversation.chat_conversation_id)
+            .where(
+                Conversation.session_id == session_id, Conversation.org_id == org_id,
+                InboxConversation.organization_id == org_id, InboxConversation.ai_paused.is_(True),
+            )
+            .limit(1)
+        )
+    ).first()
+    return found is not None
 
 
 async def set_priority(db: AsyncSession, org_id: uuid.UUID, conversation_id: uuid.UUID, priority: ConversationPriorityEnum | str) -> InboxConversation:

@@ -1,6 +1,6 @@
 // Browser client for the agent and knowledge-base routes. Everything goes through this app's /api/org proxy: the session cookie
 // (httpOnly) is turned into a Bearer token on the server.
-import { ApiError, request } from "@/lib/api";
+import { API_URL, ApiError, request } from "@/lib/api";
 
 export interface Agent {
   id: string;
@@ -23,12 +23,25 @@ export interface AgentVersion {
   tool_config: { enabled_tools?: string[] };
   memory_config: { turns?: number; rescue?: boolean };
   knowledge_base_ids: string[];
+  industry_pack: string | null;
+  effective_tools: string[]; // what the agent can really use: its pack's tools merged in
   published_at: string | null;
   is_published: boolean;
   created_at: string;
 }
 
-export type VersionInput = Pick<AgentVersion, "instructions" | "greeting" | "language_config" | "tool_config" | "memory_config" | "knowledge_base_ids">;
+export type VersionInput = Pick<AgentVersion, "instructions" | "greeting" | "language_config" | "tool_config" | "memory_config" | "knowledge_base_ids"> & {
+  industry_pack?: string | null;
+};
+
+export interface IndustryPack {
+  name: string;
+  display_name: string;
+  description: string;
+  tools: string[];
+  effective_tools: string[];
+  default_language: string;
+}
 
 export interface ToolInfo {
   name: string;
@@ -75,6 +88,8 @@ export const agentsApi = {
   publishVersion: (orgId: string, agentId: string, versionId: string) =>
     request<AgentVersion>(org(orgId, `agents/${agentId}/versions/${versionId}/publish`), { method: "POST" }),
   listTools: (orgId: string) => request<ToolInfo[]>(org(orgId, "tools")),
+  /** Public (no account): the industry packs an agent version can run. Called on the API directly, not through the session proxy. */
+  listIndustryPacks: () => request<IndustryPack[]>(`${API_URL}/api/v1/industry-packs`, {}, 10_000),
 
   listKnowledgeBases: (orgId: string) => request<KnowledgeBase[]>(org(orgId, "knowledge-bases")),
   createKnowledgeBase: (orgId: string, body: { name: string; description?: string }) => request<KnowledgeBase>(org(orgId, "knowledge-bases"), json(body)),

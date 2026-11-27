@@ -80,6 +80,7 @@ class ConversationOut(BaseModel):
     last_message_at: datetime | None
     resolved_at: datetime | None
     sla_due_at: datetime | None
+    ai_paused: bool = False  # a person has the case: the assistant answers nothing until it is resumed
     tags: list[str]
     created_at: datetime
     last_message: MessagePreview | None = None

@@ -9,7 +9,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError } from "@/lib/api";
-import { agentsApi, problemOf, type Agent, type KnowledgeBase, type ToolInfo } from "@/lib/agents-api";
+import { agentsApi, problemOf, type Agent, type IndustryPack, type KnowledgeBase, type ToolInfo } from "@/lib/agents-api";
 
 const PRIMARY = [
   { value: "fr", label: "Français" },
@@ -40,6 +40,8 @@ function toggle(list: string[], value: string, on: boolean): string[] {
 export function VersionForm({ orgId, agentId }: { orgId: string; agentId: string }) {
   const [agent, setAgent] = useState<Agent | null>(null);
   const [tools, setTools] = useState<ToolInfo[]>([]);
+  const [packs, setPacks] = useState<IndustryPack[]>([]);
+  const [pack, setPack] = useState(""); // "" = no pack: the tools are chosen by hand
   const [bases, setBases] = useState<KnowledgeBase[]>([]);
   const [instructions, setInstructions] = useState("");
   const [greeting, setGreeting] = useState("");
@@ -56,18 +58,21 @@ export function VersionForm({ orgId, agentId }: { orgId: string; agentId: string
   useEffect(() => {
     (async () => {
       try {
-        const [agents, toolList, kbList, versions] = await Promise.all([
+        const [agents, toolList, kbList, versions, packList] = await Promise.all([
           agentsApi.listAgents(orgId),
           agentsApi.listTools(orgId),
           agentsApi.listKnowledgeBases(orgId),
           agentsApi.listVersions(orgId, agentId).catch(() => []),
+          agentsApi.listIndustryPacks().catch(() => [] as IndustryPack[]), // the packs are an extra: the form works without them
         ]);
+        setPacks(packList);
         setAgent(agents.find((a) => a.id === agentId) ?? null);
         setTools(toolList);
         setBases(kbList);
         const latest = versions[0];
         setEnabled(latest?.tool_config.enabled_tools?.length ? latest.tool_config.enabled_tools : toolList.map((t) => t.name));
         if (latest) {
+          setPack(latest.industry_pack ?? "");
           setInstructions(latest.instructions);
           setGreeting(latest.greeting ?? "");
           setPrimary(latest.language_config.primary ?? "fr");
@@ -84,6 +89,8 @@ export function VersionForm({ orgId, agentId }: { orgId: string; agentId: string
     })();
   }, [orgId, agentId]);
 
+  const selectedPack = packs.find((p) => p.name === pack) ?? null;
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
@@ -93,7 +100,8 @@ export function VersionForm({ orgId, agentId }: { orgId: string; agentId: string
         instructions: instructions.trim(),
         greeting: greeting.trim() || null,
         language_config: { primary, supported: supported.includes(primary) ? supported : [primary, ...supported] },
-        tool_config: { enabled_tools: enabled },
+        tool_config: { enabled_tools: pack ? [] : enabled }, // with a pack, its tools apply (the server merges them)
+        industry_pack: pack || null,
         memory_config: { turns, rescue },
         knowledge_base_ids: kbs,
       });
@@ -183,15 +191,41 @@ export function VersionForm({ orgId, agentId }: { orgId: string; agentId: string
 
             <Card>
               <CardContent className="space-y-3 p-5">
-                <fieldset className="space-y-2">
-                  <legend className="text-sm font-medium">Outils activés</legend>
-                  {tools.map((tool) => (
-                    <Check key={tool.name} checked={enabled.includes(tool.name)} onChange={(on) => setEnabled(toggle(enabled, tool.name, on))}>
-                      <span className="font-medium">{tool.name}</span> <span className="text-muted-foreground">— {tool.description} ({SIDE_EFFECT[tool.side_effect]})</span>
-                    </Check>
-                  ))}
-                  {enabled.length === 0 && <p className="text-xs text-muted-foreground">Aucun outil coché : tous les outils sont activés.</p>}
-                </fieldset>
+                <div className="space-y-1.5">
+                  <label htmlFor="industry-pack" className="text-sm font-medium">Pack industrie</label>
+                  <select id="industry-pack" value={pack} onChange={(e) => setPack(e.target.value)} className="h-10 w-full rounded-md border bg-background px-3 text-sm">
+                    <option value="">Aucun (outils manuels)</option>
+                    {packs.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.display_name}
+                      </option>
+                    ))}
+                  </select>
+                  {selectedPack && <p className="text-xs text-muted-foreground">{selectedPack.description}</p>}
+                </div>
+                {selectedPack ? (
+                  <div className="space-y-1.5" aria-label="Outils du pack">
+                    <p className="text-sm font-medium">Outils du pack</p>
+                    <ul className="flex flex-wrap gap-1.5">
+                      {selectedPack.effective_tools.map((name) => (
+                        <li key={name} className="rounded-full border bg-slate-50 px-2.5 py-0.5 text-xs font-medium" data-testid="pack-tool">
+                          {name}
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="text-xs text-muted-foreground">Ces outils, le texte du pack et sa langue par défaut s&apos;appliquent à cette version.</p>
+                  </div>
+                ) : (
+                  <fieldset className="space-y-2">
+                    <legend className="text-sm font-medium">Outils activés</legend>
+                    {tools.map((tool) => (
+                      <Check key={tool.name} checked={enabled.includes(tool.name)} onChange={(on) => setEnabled(toggle(enabled, tool.name, on))}>
+                        <span className="font-medium">{tool.name}</span> <span className="text-muted-foreground">— {tool.description} ({SIDE_EFFECT[tool.side_effect]})</span>
+                      </Check>
+                    ))}
+                    {enabled.length === 0 && <p className="text-xs text-muted-foreground">Aucun outil coché : tous les outils sont activés.</p>}
+                  </fieldset>
+                )}
               </CardContent>
             </Card>
 

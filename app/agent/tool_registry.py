@@ -94,12 +94,44 @@ TOOL_REGISTRY: dict[str, ToolDefinition] = {
         intent_triggers=("travel_faq",), input_schema={"message": "string"},
         side_effect="none", requires_auth=False, timeout_seconds=2,
     ),
+    "appointment_booking": ToolDefinition(
+        name="appointment_booking", description="Records an appointment request (name, phone, reason, availability) for the clinic to confirm",
+        intent_triggers=("appointment", "rendez_vous", "consultation", "reserver"),
+        input_schema={"patient_name": "string", "patient_phone": "string", "reason": "string", "preferred_date": "date?", "preferred_time": "string?"},
+        side_effect="write", requires_auth=False, timeout_seconds=15,
+    ),
+    "clinic_info": ToolDefinition(
+        name="clinic_info", description="The clinic's address, phone, opening hours and specialties",
+        intent_triggers=("clinic_info", "horaires", "adresse", "contact_clinic"), input_schema={"language": "string?"},
+        side_effect="none", requires_auth=False, timeout_seconds=2,
+    ),
+    "symptom_triage": ToolDefinition(
+        name="symptom_triage", description="How urgent described symptoms look (keywords only, never a diagnosis; always with a disclaimer)",
+        intent_triggers=("symptom_triage", "symptomes", "malade", "douleur"), input_schema={"symptoms": "string", "duration": "string?", "age": "integer?"},
+        side_effect="none", requires_auth=False, timeout_seconds=2,
+    ),
+    "emergency_numbers": ToolDefinition(
+        name="emergency_numbers", description="The Tunisian emergency numbers (SAMU 190, police 197, fire brigade 198, National Guard 193)",
+        intent_triggers=("emergency_numbers", "urgence", "emergency", "secours"), input_schema={"language": "string?"},
+        side_effect="none", requires_auth=False, timeout_seconds=2,
+    ),
     "create_inquiry": ToolDefinition(
         name="create_inquiry", description="Records the customer's request (with name, phone and callback time) for a human to approve",
         intent_triggers=(), input_schema={"inquiry_type": "string", "details": "object", "contact": "object"},
         side_effect="write", requires_auth=False, timeout_seconds=15,
     ),
 }
+
+HEALTHCARE_TOOLS = frozenset({"appointment_booking", "clinic_info", "symptom_triage", "emergency_numbers"})  # the tools of the healthcare pack
+
+# The healthcare pack's intents come from its keyword router (app/industry_packs/healthcare/routing.py), not from the travel classifier. Every
+# trigger of its tools ("appointment", "rendez_vous", "douleur", ...) is an intent that runs the tool's handler.
+_HEALTHCARE_HANDLERS = {
+    "appointment_booking": "book_appointment", "symptom_triage": "triage_symptoms", "clinic_info": "get_clinic_info", "emergency_numbers": "get_emergency_numbers",
+}
+for _tool, _handler in _HEALTHCARE_HANDLERS.items():
+    for _trigger in TOOL_REGISTRY[_tool].intent_triggers:
+        INTENT_TO_TOOL[_trigger] = _handler
 
 # intent -> the tool that answers it (what execute() consults to decide whether an agent may run it)
 TOOL_FOR_INTENT: dict[str, str] = {intent: tool.name for tool in TOOL_REGISTRY.values() for intent in tool.intent_triggers}
@@ -178,7 +210,7 @@ def _agent_summary(
     return text + (f"\n{contact.summary_line()}" if contact else "")
 
 
-async def _start_workflow(db: Any, org_id: uuid.UUID, inquiry: Any, intent: str) -> None:
+async def _start_workflow(db: Any, org_id: uuid.UUID, inquiry: Any, intent: str, extra: dict[str, Any] | None = None) -> None:
     """A recorded inquiry starts the organization's `inquiry_created` workflow, if it has one. Safe to call anywhere: it does nothing
     for an organization without a workflow, and a failure (logged) never touches the inquiry (the attempt runs in a savepoint)."""
     if not hasattr(db, "begin_nested"):  # a test double instead of a session
@@ -188,7 +220,7 @@ async def _start_workflow(db: Any, org_id: uuid.UUID, inquiry: Any, intent: str)
 
         payload = {
             "inquiry_id": str(inquiry.id), "customer_phone": getattr(inquiry, "customer_phone", None), "intent": intent,
-            "customer_name": getattr(inquiry, "customer_name", None), "callback_time": getattr(inquiry, "callback_time", None),
+            "customer_name": getattr(inquiry, "customer_name", None), "callback_time": getattr(inquiry, "callback_time", None), **(extra or {}),
         }
         async with db.begin_nested():
             await workflow_engine.trigger_workflow(db, org_id, "inquiry_created", payload, f"inquiry_created:{inquiry.id}", inquiry.id)
@@ -331,9 +363,57 @@ class ToolRegistry:
             result = await self._submit_inquiry(InquiryTypeEnum.FLIGHT, tool, entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools)
         elif tool == "submit_hotel_inquiry":
             result = await self._submit_inquiry(InquiryTypeEnum.HOTEL, tool, entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools)
+        elif tool == "book_appointment":
+            result = await self._book_appointment(entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools)
+        elif tool in ("triage_symptoms", "get_emergency_numbers", "get_clinic_info"):
+            result = await self._healthcare_answer(tool, message, language)
         else:
             result = self._get_faq_answer(message)
         return result
+
+    # ------------------------------------------------------------------ healthcare pack
+    async def _healthcare_answer(self, tool: str, message: str, language: str) -> ToolResult:
+        """Triage, emergency numbers, clinic details: answered by fixed texts (`direct_reply`), never by the language model."""
+        from app.industry_packs.healthcare import messages, tools as healthcare  # noqa: PLC0415
+
+        context = {"language": language}
+        if tool == "triage_symptoms":
+            data = await healthcare.triage_symptoms({"symptoms": message, "duration": "", "age": None}, context)
+            reply = data["message"]  # already ends with the disclaimer
+        elif tool == "get_emergency_numbers":
+            data = await healthcare.get_emergency_numbers({}, context)
+            reply = messages.emergency_numbers_message(language)
+        else:
+            data = await healthcare.get_clinic_info({}, context)
+            reply = messages.clinic_message(data, language)
+        return ToolResult(True, {**data, "direct_reply": reply}, tool_name=tool)
+
+    async def _book_appointment(
+        self, entities: EntityResult, conversation_id: str, db: AsyncSession | None, message: str, language: str, contact: ContactInfo | None,
+        resume: dict[str, Any] | None, org_id: uuid.UUID, enabled_tools: frozenset[str] | None,
+    ) -> ToolResult:
+        """An appointment request: like a flight or hotel request it waits for the patient's name, phone and preferred time (one question at a
+        time), then is recorded for the clinic to confirm. The patient's reason is the message that asked for the appointment."""
+        from app.industry_packs.healthcare import tools as healthcare  # noqa: PLC0415
+
+        name = "book_appointment"
+        if db is None:
+            return ToolResult(False, error="no_database", tool_name=name)
+        if enabled_tools is not None and "create_inquiry" not in enabled_tools:
+            return ToolResult(False, error="tool_disabled:create_inquiry", tool_name=name)
+        if resume is None and contact is not None and contact.missing():
+            return _need_contact(contact, name, "appointment", {"kind": "appointment", "extras": {}})
+        params = {
+            "patient_name": contact.name if contact else None, "patient_phone": (contact.phone if contact else None) or entities.phone,
+            "reason": message, "preferred_date": entities.dates[0].normalized if entities.dates else None,
+            "preferred_time": contact.callback_time if contact else None,
+        }
+        data = await healthcare.book_appointment(
+            params, {"db": db, "org_id": org_id, "conversation_id": conversation_id, "language": language, "inquiries": self._inquiries}
+        )
+        if data.get("status") == "need_details":
+            return ToolResult(False, error="no_reason", tool_name=name)
+        return ToolResult(True, {**data, "direct_reply": data["message"]}, tool_name=name)
 
     # ------------------------------------------------------------------ weather
     async def _get_weather(self, entities: EntityResult, language: str = "fr") -> ToolResult:

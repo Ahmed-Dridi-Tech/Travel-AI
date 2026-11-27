@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, CheckCheck, Hand, Loader2, Search, UserPlus, Users } from "lucide-react";
+import { ArrowLeft, Bot, CheckCheck, Hand, Loader2, Search, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -217,6 +217,11 @@ export function InboxView({ orgId, role }: { orgId: string; role: string }) {
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     <PriorityBadge priority={detail.priority} />
+                    {detail.ai_paused && (
+                      <Badge variant="outline" className="gap-1 border-amber-300 bg-amber-50 text-amber-800" title="L'assistant ne répond plus au client">
+                        <Bot className="h-3 w-3" aria-hidden /> IA en pause
+                      </Badge>
+                    )}
                     <Badge variant="outline">{detail.status === "open" ? "Ouvert" : detail.status === "assigned" ? "Assigné" : detail.status === "resolved" ? "Résolu" : detail.status}</Badge>
                   </div>
                 </div>
@@ -243,6 +248,11 @@ export function InboxView({ orgId, role }: { orgId: string; role: string }) {
                   <Button size="sm" variant="outline" className="gap-1.5 border-emerald-300 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800" disabled={busy || closed} onClick={() => act(() => inboxApi.resolve(orgId, detail.id), "Impossible de résoudre.")}>
                     <CheckCheck className="h-4 w-4" /> Résoudre
                   </Button>
+                  {detail.ai_paused && (
+                    <Button size="sm" variant="outline" className="gap-1.5 border-amber-300 text-amber-800 hover:bg-amber-50" disabled={busy} onClick={() => act(() => inboxApi.resumeAi(orgId, detail.id), "Impossible de reprendre l'assistant.")}>
+                      <Bot className="h-4 w-4" /> Reprendre l&apos;assistant
+                    </Button>
+                  )}
                   <select
                     value={detail.priority}
                     onChange={(e) => act(() => inboxApi.setPriority(orgId, detail.id, e.target.value as Priority), "Priorité non modifiée.")}

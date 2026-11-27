@@ -150,6 +150,7 @@ An *inbox conversation* is a case an agent works on. It is **not** the AI chat t
 | POST | `/conversations/{id}/messages` | `{content, is_internal?}` → 201. The sender is always the signed-in agent. `is_internal: true` is a note for the other agents. The message is stored; it is **not sent to the customer yet** (no channel is connected) |
 | POST | `/conversations/{id}/assign` | `{user_id?, team_id?}` (at least one; the user must be an active member, the team active and of this organization). Status becomes `assigned`; a system line says who got it. 409 on a resolved conversation |
 | POST | `/conversations/{id}/takeover` | The caller takes the case: assigned to them, status `assigned`, and its **inquiry is marked `handled`**. A workflow of that inquiry that was waiting for an approval is **cancelled** |
+| POST | `/conversations/{id}/resume-ai` | Operator or above. Gives the conversation back to the assistant (`ai_paused: false`) and adds the system line "L'assistant IA a repris." Takeover sets `ai_paused: true`; while paused, chat answers a fixed fr/en/ar message without NLP or LLM |
 | POST | `/conversations/{id}/resolve` | Status `resolved`, `resolved_at` set, a system line. 409 when already resolved or closed. A new customer message in the chat reopens it |
 | PATCH | `/conversations/{id}/priority` | `{priority: low \| normal \| high \| urgent}` |
 | PATCH | `/conversations/{id}/tags` | `{tags: [...]}` replaces them (trimmed, de-duplicated without regard to case; at most 20 of 40 characters) |
@@ -183,3 +184,12 @@ Browser → Next (checks header `x-dashboard-password` with `timingSafeEqual`, f
 - No API versioning policy beyond the `/api/v1` prefix; chat is mounted by its own router prefix, the others via `include_router(prefix="/api/v1")`.
 - No request-id / correlation id, no structured error codes, no pagination envelope, no rate limiting except the voice token.
 - CORS wildcard methods/headers; the Vercel regex accepts every `*.vercel.app`.
+
+
+## Industry packs (public, no token)
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/industry-packs` | `[{name, display_name, description, tools, effective_tools, default_language, inquiry_types}]` for `hospitality` and `healthcare` |
+| GET | `/api/v1/industry-packs/{name}` | The same plus `tool_details` (name, description). 404 for an unknown pack. The pack's prompt text is not exposed |
+
+Agent versions (`POST .../agents/{id}/versions`) accept `industry_pack` (null, blank = none; unknown name = 422). Version responses include `industry_pack` and `effective_tools` (the version's own tools plus the pack's). Conversation responses include `ai_paused`.

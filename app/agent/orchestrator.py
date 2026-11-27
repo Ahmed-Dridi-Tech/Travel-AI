@@ -19,17 +19,19 @@ from app.agent.hotels import (
 from app.agent.prompts import (
     FALLBACK_MESSAGES,
     OOD_MESSAGES,
+    PAUSED_MESSAGES,
     REFERENCE_LINES,
     build_user_prompt,
     system_prompt_for,
     message_group,
 )
-from app.agent.tool_registry import ToolRegistry, ToolResult, get_enabled_tools
+from app.agent.tool_registry import HEALTHCARE_TOOLS, ToolRegistry, ToolResult, get_enabled_tools
 from app.core.config import get_settings
 from app.core.constants import DEMO_ORG_ID
 from app.database.models import AgentVersion, RoleEnum
 from app.database.repositories import conversation_repo, message_repo
 from app.integrations.llm.base import BaseLLMProvider, LLMMessage
+from app.industry_packs.healthcare.routing import route_intent as route_healthcare_intent
 from app.integrations.llm.provider import get_llm_provider
 from app.nlp.language_detector import MIN_RELIABLE_CONFIDENCE
 from app.nlp import get_pipeline
@@ -104,13 +106,23 @@ class AgentOrchestrator:
         `agent_version`: the published configuration to run (instructions, tools, memory, languages, knowledge bases); None = the
         constructor's, and without one the built-in defaults, exactly as before agents were configurable."""
         started = time.perf_counter()
+        if await self._ai_paused(db, org_id, session_id):  # a person has this conversation: before any NLP, tool or LLM work
+            return await self._reply_while_paused(user_message, session_id, db, org_id, started)
         settings = get_settings()
         config = agent_version or self.agent_version
         memory = (config.memory_config or {}) if config else {}
         history_turns = memory.get("turns", HISTORY_MESSAGES)
         use_rescue = memory.get("rescue", True)
-        enabled_tools = frozenset(get_enabled_tools(config.tool_config)) if config else None
-        default_language = ((config.language_config or {}).get("primary") if config else None) or "fr"
+        tool_config = getattr(config, "effective_tool_config", None) if config else None
+        if config and tool_config is None:
+            tool_config = config.tool_config
+        enabled_tools = frozenset(get_enabled_tools(tool_config)) if config else None
+        language_config = (getattr(config, "effective_language_config", None) or config.language_config) if config else None
+        default_language = ((language_config or {}).get("primary") if config else None) or "fr"
+        instructions = (getattr(config, "effective_instructions", None) or config.instructions) if config else None
+        # the healthcare pack: only an agent that EXPLICITLY enables a healthcare tool reads messages for them (an agent with no tool list
+        # has every tool, and must not start answering "horaires" or "douleur" as a clinic)
+        healthcare_on = bool(tool_config and tool_config.get("enabled_tools") and enabled_tools and HEALTHCARE_TOOLS & enabled_tools)
         nlp: NLPResult = await run_in_threadpool(self.nlp.analyze, user_message)
 
         ctx = self.contexts.get(session_id, org_id)
@@ -133,6 +145,10 @@ class AgentOrchestrator:
             nlp = replace(nlp, intent="hotel_inquiry", is_out_of_domain=False, ood_reason="hotel_choice")
         elif not contact_turn:
             nlp = self._rescue_hotel_details(nlp, ctx) if use_rescue else nlp  # "du 20 au 27 décembre" / "2 personnes" answering a hotel question
+        if healthcare_on and not contact_turn and not chosen:
+            routed = route_healthcare_intent(nlp.original_text)  # keywords only, never the model: a symptom is triaged whatever the classifier thinks
+            if routed:
+                nlp = replace(nlp, intent=routed, is_out_of_domain=False, ood_reason="healthcare_keyword")
         entities = nlp.entities
         if entities.phone is None and ctx.phone:
             entities = replace(entities, phone=ctx.phone)  # given in an earlier message of this session
@@ -207,7 +223,7 @@ class AgentOrchestrator:
                     kind=waiting["kind"], intent=nlp.intent, entities=entities, message=user_message,
                     chosen=waiting.get("chosen"), extras=waiting.get("extras", {}),
                 )
-            elif not knowledge_only and tool_result.data.get("status") != "need_contact" and (contact_turn or nlp.intent in ("flight_inquiry", "hotel_inquiry")):
+            elif not knowledge_only and tool_result.data.get("status") != "need_contact" and (contact_turn or nlp.intent in ("flight_inquiry", "hotel_inquiry", "appointment")):
                 ctx.pending_contact = None  # recorded, replaced by a new request, or abandoned (an offer that expired, a failure); a weather question in between changes nothing
             reference = tool_result.data.get("reference") if tool_result.success else None
             if reference:
@@ -215,10 +231,12 @@ class AgentOrchestrator:
                 ctx.hotel_request = None  # recorded: the next hotel request starts from scratch
             if tool_result.data.get("status") == "need_contact":
                 reply, tokens = question_for(tool_result.data["missing_field"], group), 0  # one canned question, no LLM
+            elif tool_result.data.get("direct_reply"):
+                reply, tokens = tool_result.data["direct_reply"], 0  # a fixed text (triage, emergency numbers, clinic, appointment): never the model
             else:
                 reply, tokens = await self._format_reply(
                     nlp, tool_result, history, language, group, settings, ctx.last_reference, industry,
-                    config.instructions if config else None, passages,
+                    instructions, passages,
                 )
             if reference and reference not in reply:  # the customer must always get the number, whatever the LLM wrote
                 reply = f"{reply.rstrip()}\n\n{REFERENCE_LINES[group].format(reference=reference)}"
@@ -260,6 +278,37 @@ class AgentOrchestrator:
             return []
 
     @staticmethod
+    async def _ai_paused(db: AsyncSession, org_id: uuid.UUID, session_id: str) -> bool:
+        """Has a person taken over this session's conversation? Fails open (the assistant answers) if the lookup itself fails."""
+        if not hasattr(db, "begin_nested"):  # a test double instead of a session
+            return False
+        try:
+            from app.services import conversation_service
+
+            return await conversation_service.is_ai_paused(db, org_id, session_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not check whether the assistant is paused")
+            return False
+
+    async def _reply_while_paused(self, user_message: str, session_id: str, db: AsyncSession, org_id: uuid.UUID, started: float) -> AgentResponse:
+        """The fixed answer of a conversation a person has taken over. The customer's message is still stored (and mirrored into the inbox,
+        where the agent reads it); nothing else runs: no NLP, no tool, no LLM."""
+        conversation = await conversation_repo.get_by_session_id(db, session_id, org_id=org_id)
+        language = conversation.language if conversation is not None and conversation.language != "unknown" else "fr"
+        reply = PAUSED_MESSAGES[message_group(language)]
+        if conversation is None:  # cannot normally happen (a paused conversation mirrors an existing chat)
+            conversation = await conversation_repo.create_with_first_message(db, session_id, language, user_message, org_id=org_id)
+        else:
+            await message_repo.add_message(db, conversation.id, RoleEnum.USER, user_message, "human_takeover", None)
+        assistant = await message_repo.add_message(db, conversation.id, RoleEnum.ASSISTANT, reply, "human_takeover", None)
+        await self._mirror_to_inbox(db, conversation.id)
+        return AgentResponse(
+            response_text=reply, language=language, intent="human_takeover", is_out_of_domain=False, destinations=[], tool_used="none",
+            tool_success=True, is_tunisian=language in ("tun_ar", "tun_lat"), processing_time_ms=(time.perf_counter() - started) * 1000,
+            llm_tokens_used=0, message_id=str(assistant.id),
+        )
+
+    @staticmethod
     async def _mirror_to_inbox(db: AsyncSession, chat_conversation_id: Any) -> None:
         """If this chat has an inbox conversation (an inquiry was recorded in it), the new turn goes into that thread too, so the agent
         who opens it sees the whole exchange. Never costs the customer's answer: a savepoint, and a failure is only logged."""
@@ -283,9 +332,9 @@ class AgentOrchestrator:
         org_id: uuid.UUID = DEMO_ORG_ID, enabled_tools: frozenset[str] | None = None,
     ) -> ToolResult:
         """The customer answered a contact question: ask the next one, or record the request now that it is complete."""
-        tool_name = "submit_flight_inquiry" if pending.intent == "flight_inquiry" else "submit_hotel_inquiry"
+        tool_name = {"flight_inquiry": "submit_flight_inquiry", "appointment": "book_appointment"}.get(pending.intent, "submit_hotel_inquiry")
         if contact is not None and contact.missing():
-            kind = "flight" if pending.intent == "flight_inquiry" else "hotel"
+            kind = {"flight_inquiry": "flight", "appointment": "appointment"}.get(pending.intent, "hotel")
             missing = contact.missing()
             return ToolResult(True, {"inquiry_type": kind, "status": "need_contact", "missing_field": missing[0], "missing_fields": missing}, tool_name=tool_name)
         if pending.kind == "hotel_choice" and pending.chosen is not None:

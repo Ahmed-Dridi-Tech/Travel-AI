@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.tool_registry import INTENT_TO_TOOL, SIDE_EFFECTS, TOOL_FOR_INTENT, TOOL_REGISTRY, ToolDefinition, ToolRegistry, get_enabled_tools
+from app.agent.tool_registry import HEALTHCARE_TOOLS, INTENT_TO_TOOL, SIDE_EFFECTS, TOOL_FOR_INTENT, TOOL_REGISTRY, ToolDefinition, ToolRegistry, get_enabled_tools
 from app.core.constants import DEMO_ORG_ID
 from app.database.models import AuditLog, KnowledgeBase
 from app.nlp.entity_extractor import EntityResult
@@ -205,7 +205,7 @@ async def test_the_demo_organization_has_its_seeded_default_agent(db_session: As
     version = await service.get_org_active_agent(db_session, DEMO_ORG_ID)
     assert version is not None and version.agent.name == "Rihla" and version.agent.industry == "travel"
     assert version.instructions == SYSTEM_PROMPT and version.greeting == INDUSTRIES["travel"].greeting
-    assert set(version.tool_config["enabled_tools"]) == set(TOOL_REGISTRY) and version.memory_config == {"turns": 5, "rescue": True}
+    assert set(version.tool_config["enabled_tools"]) == set(TOOL_REGISTRY) - HEALTHCARE_TOOLS and version.memory_config == {"turns": 5, "rescue": True}  # the travel agent has no clinic tools
 
 
 # ------------------------------------------------------------------ the tool catalogue

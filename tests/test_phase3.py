@@ -780,14 +780,15 @@ async def test_a_pending_event_is_delivered_and_marked(world: World) -> None:
 
 async def test_the_log_provider_logs_the_message_and_masks_the_number(world: World, caplog: pytest.LogCaptureFixture) -> None:
     await add_event(world, phone="+21655123456", template="booking_confirmed")
-    with caplog.at_level(logging.INFO, logger="app.workers.outbox_processor"):
+    with caplog.at_level(logging.INFO, logger="app.integrations.whatsapp_providers.log_provider"):
         await processor_for(world).process_batch()
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "booking_confirmed" in text and "***3456" in text and "+21655123456" not in text
 
 
 async def test_a_failed_event_is_retried_later_with_a_longer_wait(world: World, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WHATSAPP_PROVIDER", "buzzbip")  # not built yet: every send fails
+    monkeypatch.setenv("WHATSAPP_PROVIDER", "buzzbip")  # with no API key every send is refused
+    monkeypatch.setenv("BUZZBIP_API_KEY", "")
     get_settings.cache_clear()
     event = await add_event(world, after=timedelta(seconds=-5))
     event.process_after = clock.now - timedelta(seconds=5)
@@ -795,7 +796,7 @@ async def test_a_failed_event_is_retried_later_with_a_longer_wait(world: World, 
     processor = processor_for(world, clock)
     assert await processor.process_batch() == 1
     await world.db.refresh(event)
-    assert (event.status, event.attempt_count) == ("pending", 1) and "NotImplementedError" in (event.last_error or "")
+    assert (event.status, event.attempt_count) == ("pending", 1) and "WhatsAppProviderError" in (event.last_error or "") and "BUZZBIP_API_KEY" in (event.last_error or "")
     assert event.process_after == clock.now + timedelta(seconds=backoff_seconds(1))
     assert await processor.process_batch() == 0  # not due yet
     clock.advance(backoff_seconds(1) + 1)

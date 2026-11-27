@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.tool_registry import TOOL_REGISTRY
+from app.agent.tool_registry import TOOL_REGISTRY, get_enabled_tools
 from app.core.dependencies import get_current_org_member, require_role
 from app.database.models import Agent, AgentVersion, Membership
 from app.database.session import get_db
@@ -36,6 +36,13 @@ def http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, InvalidInputError):
         return HTTPException(422, str(exc))
     raise exc
+
+
+def version_out(version: AgentVersion) -> VersionOut:
+    """The version as the API shows it, with the tools it can really use: its own, plus its industry pack's (every tool when none is set)."""
+    out = VersionOut.model_validate(version)
+    out.effective_tools = sorted(get_enabled_tools(version.effective_tool_config))
+    return out
 
 
 async def _agent_out(db: AsyncSession, agent: Agent) -> AgentOut:
@@ -98,7 +105,7 @@ async def create_version(
     try:
         version = await agent_service.create_draft_version(
             db, agent_id, member.organization_id, body.instructions, body.greeting, body.language_config, body.tool_config,
-            body.knowledge_base_ids, member.user_id, body.memory_config,
+            body.knowledge_base_ids, member.user_id, body.memory_config, body.industry_pack,
         )
     except (InvalidInputError, NotFoundError) as exc:
         raise http_error(exc) from exc
@@ -106,13 +113,13 @@ async def create_version(
         db, "agent.version.created", organization_id=member.organization_id, user_id=member.user_id, resource_type="agent_version",
         resource_id=version.id, payload={"agent_id": str(agent_id), "version_number": version.version_number}, ip_address=_ip(request),
     )
-    return VersionOut.model_validate(version)
+    return version_out(version)
 
 
 @router.get("/agents/{agent_id}/versions", response_model=list[VersionOut])
 async def list_versions(agent_id: uuid.UUID, member: Membership = Depends(get_current_org_member), db: AsyncSession = Depends(get_db)) -> list[VersionOut]:
     try:
-        return [VersionOut.model_validate(v) for v in await agent_service.list_versions(db, agent_id, member.organization_id)]
+        return [version_out(v) for v in await agent_service.list_versions(db, agent_id, member.organization_id)]
     except NotFoundError as exc:
         raise http_error(exc) from exc
 
@@ -126,7 +133,7 @@ async def active_version(agent_id: uuid.UUID, member: Membership = Depends(get_c
     version = await agent_service.get_active_version(db, agent_id, member.organization_id)
     if version is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "This agent has no published version")
-    return VersionOut.model_validate(version)
+    return version_out(version)
 
 
 @router.post("/agents/{agent_id}/versions/{version_id}/publish", response_model=VersionOut)
@@ -138,4 +145,4 @@ async def publish_version(
         version = await agent_service.publish_version(db, version_id, member.organization_id, member.user_id, agent_id=agent_id)
     except (NotFoundError, ConflictError) as exc:
         raise http_error(exc) from exc
-    return VersionOut.model_validate(version)
+    return version_out(version)

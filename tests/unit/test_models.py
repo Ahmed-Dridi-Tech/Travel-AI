@@ -57,7 +57,7 @@ def test_mappers_configure() -> None:
 
 def test_enum_values() -> None:
     assert [e.value for e in RoleEnum] == ["user", "assistant"]
-    assert [e.value for e in InquiryTypeEnum] == ["flight", "hotel", "package", "other"]
+    assert [e.value for e in InquiryTypeEnum] == ["flight", "hotel", "package", "other", "appointment"]
     assert [e.value for e in InquiryStatusEnum] == [
         "pending", "handled", "closed", "pending_approval", "approved", "rejected",
     ]
