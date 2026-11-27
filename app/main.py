@@ -1,5 +1,7 @@
 """FastAPI application entrypoint."""
 
+import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,6 +21,7 @@ from app.api.routes.inquiries import router as inquiries_router
 from app.api.routes.knowledge import router as knowledge_router
 from app.api.routes.organizations import router as organizations_router
 from app.api.routes.voice import router as voice_router
+from app.api.routes.workflows import router as workflows_router
 from app.core.config import get_settings
 from app.database.session import engine, get_db, init_db
 from app.integrations.amadeus import get_amadeus_service
@@ -43,7 +46,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await run_in_threadpool(get_agent_orchestrator)  # load models now, not on the first user request
     except Exception:  # noqa: BLE001 - missing models/keys must not stop the API from booting
         logger.exception("Agent failed to initialise; /api/v1/chat will fail until models/config are fixed")
+    outbox_task: asyncio.Task[None] | None = None
+    if settings.outbox_enabled:  # delivers queued WhatsApp messages, starts and resumes workflows (and sweeps stuck ones)
+        from app.workers.outbox_processor import OutboxProcessor
+
+        outbox_task = asyncio.create_task(OutboxProcessor().run(), name="outbox-processor")
     yield
+    if outbox_task is not None:
+        outbox_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await outbox_task
     for getter in (get_weather_service, get_exchange_service, get_amadeus_service, get_tripadvisor_service):
         service = getter()
         if service is not None:
@@ -77,6 +89,7 @@ def create_app() -> FastAPI:
     app.include_router(analytics_router, prefix="/api/v1")
     app.include_router(inquiries_router, prefix="/api/v1")
     app.include_router(voice_router, prefix="/api/v1")
+    app.include_router(workflows_router, prefix="/api/v1")
 
     @app.get("/health", tags=["system"])
     async def health(db: AsyncSession = Depends(get_db)) -> dict[str, str]:

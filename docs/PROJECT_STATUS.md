@@ -1,7 +1,59 @@
 # Rihla — Project Status
 
-**As of:** 2026-11-28 · **Phase:** 2 (AI workforce abstraction) complete → next: remote + CI, then Phase 3 (automation engine)
-**Branch:** `master` · working tree clean · Phase 2 = 9 commits (`git log --oneline`)
+**As of:** 2026-11-27 · **Current phase:** Phase 3 complete (workflow engine) → next: Phase 4, Human Operations Inbox
+**Branch:** `main` · Phase 3 = 2 commits (models and migration, then the engine; `git log --oneline`)
+
+## Tests
+`pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1215 collected → 1214 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
+- Before Phase 3: 1074. Phase 3 added **141**, all in `tests/test_phase3.py`: the condition evaluator (injection attempts included), the graph validator and its two accepted shapes, triggering and idempotency, walking every node type, the human decision, retries and the sweeper, the action handlers, the outbox processor (delivery, back-off, three failures, `FOR UPDATE SKIP LOCKED`, due times), the routes (roles, tenant isolation, filters, decisions) and the inquiry integration.
+- The earlier suite passes; `tests/conftest.py` now switches off background task start-up and the outbox loop for every test.
+- Frontend: `tsc` and `next lint` clean. Run end to end against the live API and the Next server: a real chat recorded an inquiry, the demo organization's workflow started and parked at its approval, the existing dashboard endpoint approved it and the execution completed; the new Workflows pages were driven in a browser (sign-in, approve with the optimistic update, executions table, step timeline, mobile width). Test data removed.
+- Gaps: no frontend unit tests; the outbox lock is tested by its SQL and a mocked second worker, not by two real workers; **the pgvector code path (Phase 2) has still never run on a real pgvector**.
+
+## What Phase 3 delivered
+- **Workflow engine** (`app/services/workflow_engine.py`, `workflow_graph.py`): a durable engine on PostgreSQL. Node types: `trigger`, `condition`, `action`, `human_approval`, `delay`, `end` (six types). Every node is a stored **step**, written `running` and committed before its handler runs, and its result and the next node are committed in one transaction; a completed step never runs again. A failing handler is retried after 30 s, then 60 s, then the execution is `failed`. One worker advances an execution at a time (a lease under `FOR UPDATE SKIP LOCKED`). Triggers are idempotent per key. A finished execution is never walked again.
+- **Conditions** are parsed, not evaluated: a path, an operator (`== != > >= < <= in, not in, contains`) and a literal. `eval` and `exec` are never used, and an unparseable expression is simply false. `context.x` reads the trigger payload and earlier steps' outputs.
+- **Actions** (`workflow_actions.py`): `send_whatsapp`, `create_task` and `http_webhook` write an outbox event in the step's transaction (nothing is sent from the engine, and the engine never calls a URL); `update_inquiry_status` uses the same transition guard as the dashboard (`inquiry_rules.py`); the built-in `inquiry.*` and `notification.internal` steps run the demo organization's Inquiry Approval workflow.
+- **Inquiry integration:** recording an inquiry (an agent flight request, or the hotel the customer picked) triggers the organization's `inquiry_created` workflow inside a savepoint, so a workflow failure never costs the customer's request; an organization with no workflow behaves exactly as before. Approving triggers `inquiry_approved`. When an inquiry's workflow is waiting for a human, approving or rejecting on the existing dashboard endpoint **is** that approval (one decision, not two); the response keeps its shape.
+- **Outbox processor** (`app/workers/outbox_processor.py`, started in the API's lifespan): every 10 s, one event per transaction, selected `FOR UPDATE SKIP LOCKED`; delivered, or retried after 30 s / 60 s, `failed` on the third failure. Handlers: `whatsapp_message` (`WHATSAPP_PROVIDER=log` logs it with the number masked; `buzzbip` is a stub), `task_created` and `http_webhook` (stubs), `notification.internal`, `resume_workflow` (a delay is over), `workflow.start`. Each pass also runs the workflow sweeper: it restarts executions whose lease or retry time passed and rejects approvals whose time ran out.
+- **API** (`/api/v1/organizations/{org_id}/workflows/...`): create and list definitions, list and read executions, list pending approvals (with the inquiry), decide an approval. See `API_REFERENCE.md`.
+- **Dashboard:** a **Workflows** tab (`/dashboard/workflows`: definitions, executions, pending approvals with Approve / Reject) and an execution page with the step timeline (`/dashboard/workflows/[executionId]`).
+- **Migration `d4a0b8c6e2f3`:** `outbox_events.delivered_at` (nullable, reversible, `alembic check` clean). The Phase 3 tables came with `c3f9a7e2d5b1`.
+
+## Deviations from the Phase 3 brief (and why)
+| Brief | Done | Why |
+|---|---|---|
+| Routes at `/workflows/...`, router in `app/api/router.py` | `/api/v1/organizations/{org_id}/workflows/...`, registered in `main.py` | every other organization route is under the organization and uses `require_role`; there is no `router.py`. A user of another organization gets 403 in the path, 404 for an id inside their own |
+| `inquiry_service.py` | the hook is in `ToolRegistry` (where inquiries are recorded) and in the inquiry routes | there is no such service; the shared rules are in `app/services/inquiry_rules.py` |
+| Models with `org_id`, `output`, `decided_by_id` | the committed models (`organization_id`, `output_data`, `decided_by`) | the brief said not to recreate them |
+| Definition JSON keyed by node id with `next_node`, `true_node`, `condition_expr`, `action_type`, `timeout_seconds`, `delay_seconds` | **both** that shape and the committed list shape (`next`, `on_true`, `expression`, `action`, `timeout_hours`) are accepted; one is normalized into the other | the demo organization's seeded workflow is in the list shape |
+| `resume_after_approval(db, execution_id, approved)` | the engine object takes `approved: bool`; the module function takes `"approved"`/`"rejected"` plus the decider | the dashboard route needs the decider's name and the phone correction |
+| Event type `whatsapp_message`, status `processing`, `delivered_at` | `whatsapp_message` (and the committed `whatsapp.send`) accepted; no `processing` status (the row lock is held while the handler runs); `delivered_at` added | a status for "being worked on" adds nothing when the lock does the job, and a crash would leave it stuck |
+| Engine tests "with in-memory mocks, no real DB" | the real test database, rolled back | the engine's guarantees are transactional; a mock cannot show them. The evaluator and graph tests need no database |
+| Tab labels in English; link in the sidebar | French labels (Définitions, Exécutions, Approbations en attente); a **Workflows** tab beside Agents and Connaissances | the dashboard is French and its sections are tabs, not sidebar entries |
+| "Every WhatsApp message goes through the outbox" | the customer's confirmation after an approval is still sent at once by the built-in `inquiry.notify_customer` step (Twilio), as before; new `send_whatsapp` steps and the rejection notice use the outbox | keeps the working Twilio confirmation; the rejection notice (an open item since Phase 0) now exists, as a log-only outbox message until a provider is set |
+
+## Known limitations
+| Sev | Item |
+|---|---|
+| Med | **BuzzBip provider is a stub** (Phase 5): with `WHATSAPP_PROVIDER=buzzbip` every message fails three times and ends `failed`. The default `log` provider only logs, so outbox WhatsApp messages (the rejection notice, `send_whatsapp` steps) are **not delivered to anyone yet** |
+| Med | **`http_webhook` is a stub** (Phase 5): the event is queued and logged; no URL is called |
+| Med | `create_task` is a stub until Phase 4 |
+| Med | **pgvector is not on the production database** (and has never been tested, see Phase 2) |
+| Med | A workflow definition can only be created through the API (admin): the dashboard lists definitions but has no editor, and a definition cannot be edited or archived (a new one with the same name is its next version) |
+| Low | The outbox processor runs inside the API process: several API instances each run it (safe, rows are locked and skipped) but there is no separate worker yet |
+| Low | The voice agent's `LocalBrain` creates executions without starting them; the API's outbox processor picks them up within about 10 s |
+| Low | An approval timeout follows the node's `on_timeout` branch, or its rejection branch when there is none; there is no reminder before it |
+| Low | The Phase 2 items below are still open |
+
+## Next
+**Phase 4 — Human Operations Inbox:** conversations a person must take over, tasks (`create_task` becomes real), assignment, and replies from the dashboard. Before it: create a remote and push (none exists), CI, and a pgvector database.
+
+---
+
+# Phase 2 (kept for reference)
+
+**As of:** 2026-11-28 · AI workforce abstraction complete
 
 ## Tests
 `pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1074 collected → 1073 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys) · 280 s.

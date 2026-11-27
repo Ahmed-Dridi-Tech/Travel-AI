@@ -24,3 +24,4 @@ class OutboxEvent(UUIDMixin, CreatedAtMixin, Base):
     attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     last_error: Mapped[str | None] = mapped_column(Text, default=None)
     process_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=text("now()"))
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)  # when the handler succeeded

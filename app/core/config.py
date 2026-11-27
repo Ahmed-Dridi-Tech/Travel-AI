@@ -108,6 +108,13 @@ class Settings(BaseSettings):
     # Ask for name, phone and callback time before a flight/hotel request is recorded (off only for tests and demos).
     require_contact_details: bool = True
 
+    # Phase 3: the outbox processor delivers queued events (WhatsApp messages, workflow starts and delays) with retries.
+    # WHATSAPP_PROVIDER: "log" (only logs the message: the default) | "buzzbip" (Phase 5, not implemented yet).
+    whatsapp_provider: str = "log"
+    outbox_enabled: bool = True
+    outbox_poll_seconds: float = 10.0
+    outbox_batch_size: int = 20
+
     # Authentication (Phase 1). SECRET_KEY signs the JWTs: required (>= 32 characters) when APP_ENV=production. In
     # development an empty value gets a random per-process key (sessions end when the server restarts).
     secret_key: str = ""

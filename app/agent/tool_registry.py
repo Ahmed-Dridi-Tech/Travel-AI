@@ -178,6 +178,24 @@ def _agent_summary(
     return text + (f"\n{contact.summary_line()}" if contact else "")
 
 
+async def _start_workflow(db: Any, org_id: uuid.UUID, inquiry: Any, intent: str) -> None:
+    """A recorded inquiry starts the organization's `inquiry_created` workflow, if it has one. Safe to call anywhere: it does nothing
+    for an organization without a workflow, and a failure (logged) never touches the inquiry (the attempt runs in a savepoint)."""
+    if not hasattr(db, "begin_nested"):  # a test double instead of a session
+        return
+    try:
+        from app.services.workflow_engine import workflow_engine
+
+        payload = {
+            "inquiry_id": str(inquiry.id), "customer_phone": getattr(inquiry, "customer_phone", None), "intent": intent,
+            "customer_name": getattr(inquiry, "customer_name", None), "callback_time": getattr(inquiry, "callback_time", None),
+        }
+        async with db.begin_nested():
+            await workflow_engine.trigger_workflow(db, org_id, "inquiry_created", payload, f"inquiry_created:{inquiry.id}", inquiry.id)
+    except Exception:  # noqa: BLE001 - the customer's request is recorded whatever happens to the workflow
+        logger.exception("Could not start the inquiry workflow")
+
+
 def _need_contact(contact: ContactInfo, tool_name: str, inquiry_type: str, pending: dict[str, Any]) -> ToolResult:
     """The request is complete but nobody to call back yet: ask for the first missing detail, keep the request meanwhile."""
     missing = contact.missing()
@@ -508,6 +526,7 @@ class ToolRegistry:
             customer_name=contact.name if contact else None,
             callback_time=contact.callback_time if contact else None,
         )
+        await _start_workflow(db, org_id, inquiry, "flight_inquiry" if is_flight else "hotel_inquiry")
         data = {
             **base, "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,
             "inquiry_id": str(inquiry.id), "reference": str(inquiry.id)[:8].upper(), "destination": destination,
@@ -676,6 +695,7 @@ class ToolRegistry:
             + (f"\n{contact.summary_line()}" if contact else ""),
             agent_recommendation=offer_recommendation(offer),
         )
+        await _start_workflow(db, org_id, inquiry, "hotel_inquiry")
         data: dict[str, Any] = {
             "inquiry_type": "hotel", "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,
             "inquiry_id": str(inquiry.id), "reference": str(inquiry.id)[:8].upper(), "next_step": "advisor_callback",

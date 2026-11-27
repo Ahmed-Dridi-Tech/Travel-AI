@@ -18,17 +18,19 @@ from app.database.session import get_db
 from app.integrations.whatsapp import WhatsAppService, get_whatsapp_service
 from app.schemas.inquiries import ApproveRequest, ApproveResponse, InquiryOut, PendingCount, RejectRequest, StatusUpdate
 from app.services import audit_service
+from app.services import workflow_engine as engine
+from app.services.errors import ConflictError, NotFoundError
+from app.services.inquiry_rules import (  # noqa: F401 - re-exported: the rules live in one place for the routes and the workflow actions
+    AWAITING_DECISION,
+    REOPENING_STATUSES,
+    ROUTE_SEPARATOR,
+    TERMINAL_STATUSES,
+    notify_customer_confirmation,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/inquiries", tags=["inquiries"])
-
-AWAITING_DECISION = {InquiryStatusEnum.PENDING_APPROVAL, InquiryStatusEnum.PENDING}  # PENDING: inquiries from before the workflow
-TERMINAL_STATUSES = {
-    InquiryStatusEnum.APPROVED, InquiryStatusEnum.REJECTED, InquiryStatusEnum.CLOSED, InquiryStatusEnum.HANDLED,
-}  # a decided or finished inquiry never goes back to the queue (it would be decided, and the customer told, twice)
-REOPENING_STATUSES = {InquiryStatusEnum.PENDING, InquiryStatusEnum.PENDING_APPROVAL}
-ROUTE_SEPARATOR = " → "
 
 
 def to_out(inquiry: Inquiry) -> InquiryOut:
@@ -69,11 +71,17 @@ def get_whatsapp() -> WhatsAppService | None:
 async def _decide(
     db: AsyncSession, ctx: OrgContext, inquiry_id: uuid.UUID, status: InquiryStatusEnum, notes: str | None, who: str | None,
     customer_phone: str | None = None,
-) -> Inquiry:
+) -> "tuple[Inquiry, engine.WorkflowExecution | None]":
     inquiry = await _load_for_update(db, inquiry_id, ctx.org_id)
     who = ctx.actor_name or who  # a signed-in decider cannot be impersonated by the request body
     if inquiry.status not in AWAITING_DECISION:  # a decision is final: no double approvals, no flipping approved <-> rejected
         raise HTTPException(status_code=409, detail=f"Inquiry is already {inquiry.status.value}")
+    if (execution := await _decide_in_workflow(db, ctx, inquiry, status, notes, who, customer_phone)) is not None:
+        await audit_service.record(
+            db, f"inquiry.{status.value}", organization_id=ctx.org_id, user_id=ctx.user.id if ctx.user else None,
+            resource_type="inquiry", resource_id=inquiry.id, payload={"source": ctx.source, "by": who, "via": "workflow"},
+        )
+        return inquiry, execution
     values: dict[str, object] = {"status": status, "approved_by": who, "approved_at": utcnow(), "approval_notes": notes}
     if customer_phone:
         values["customer_phone"] = customer_phone  # the agent confirmed or corrected the number
@@ -82,31 +90,58 @@ async def _decide(
         db, f"inquiry.{status.value}", organization_id=ctx.org_id, user_id=ctx.user.id if ctx.user else None,
         resource_type="inquiry", resource_id=inquiry.id, payload={"source": ctx.source, "by": who},
     )
-    return inquiry
+    return inquiry, None
+
+
+async def _decide_in_workflow(
+    db: AsyncSession, ctx: OrgContext, inquiry: Inquiry, status: InquiryStatusEnum, notes: str | None, who: str | None,
+    customer_phone: str | None,
+) -> "engine.WorkflowExecution | None":
+    """When the inquiry's workflow is waiting for a human, this decision IS that approval: the engine records it, updates the inquiry
+    and runs what follows (telling the customer); the finished execution is returned. None when the inquiry has no workflow waiting
+    (the route decides itself)."""
+    if inquiry.workflow_execution_id is None:
+        return None
+    try:
+        execution = await engine.advance_to_decision(db, inquiry.workflow_execution_id)  # the approver can beat the background start
+    except (NotFoundError, ConflictError):
+        return None
+    if execution.status != "waiting_human" or execution.organization_id != ctx.org_id:
+        return None
+    try:
+        decided = await engine.resume_after_approval(
+            db, execution.id, status.value, ctx.user.id if ctx.user else None, notes, org_id=ctx.org_id, decided_by_name=who,
+            customer_phone=customer_phone,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await db.refresh(inquiry)
+    return decided
+
+
+def _workflow_whatsapp_result(execution_context: dict[str, object], inquiry: Inquiry) -> str:
+    """What the workflow's customer-notification step reported ("sent", "failed", ...); what a missing one would have been."""
+    for output in execution_context.values():
+        if isinstance(output, dict) and output.get("whatsapp") in ("sent", "failed", "no_phone", "not_configured"):
+            return str(output["whatsapp"])
+    return "no_phone" if not inquiry.customer_phone else "not_configured"
 
 
 async def _notify_customer(whatsapp: WhatsAppService | None, inquiry: Inquiry) -> str:
     """WhatsApp confirmation after an approval: "sent", "failed", "no_phone" or "not_configured". Never raises."""
-    if not inquiry.customer_phone:
-        return "no_phone"
-    if whatsapp is None:
-        return "not_configured"
-    out = to_out(inquiry)
+    return await notify_customer_confirmation(whatsapp, inquiry)
+
+
+async def _start_approved_workflow(db: AsyncSession, ctx: OrgContext, inquiry: Inquiry) -> None:
+    """An approval starts the organization's `inquiry_approved` workflow, if it has one. Never breaks the approval."""
     try:
-        sent = await whatsapp.send_confirmation(
-            to_phone=inquiry.customer_phone,
-            inquiry_type=out.inquiry_type,
-            details={
-                "origin": out.origin, "destination": out.destination, "departure_date": out.departure_date,
-                "return_date": out.return_date, "travelers": out.travelers,
-            },
-            reference=str(inquiry.id)[:8].upper(),
-            language=inquiry.language,
-        )
-    except Exception:  # noqa: BLE001 - the approval stands whatever happens to the notification
-        logger.exception("WhatsApp confirmation failed for inquiry %s", inquiry.id)
-        return "failed"
-    return "sent" if sent else "failed"
+        payload = {"inquiry_id": str(inquiry.id), "customer_phone": inquiry.customer_phone, "intent": f"{inquiry.inquiry_type.value}_inquiry"}
+        async with db.begin_nested():
+            await engine.trigger_workflow(db, ctx.org_id, "inquiry_approved", payload, f"inquiry_approved:{inquiry.id}", inquiry.id)
+        await db.commit()
+        engine.start_pending_runs(db)
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not start the inquiry_approved workflow")
 
 
 @router.get("", response_model=list[InquiryOut])
@@ -132,9 +167,13 @@ async def approve(
     whatsapp: WhatsAppService | None = Depends(get_whatsapp),
 ) -> ApproveResponse:
     """A human confirms the inquiry; the customer then gets a WhatsApp confirmation when we have their number."""
-    inquiry = await _decide(db, ctx, inquiry_id, InquiryStatusEnum.APPROVED, body.notes, body.approved_by, body.customer_phone)
+    inquiry, execution = await _decide(db, ctx, inquiry_id, InquiryStatusEnum.APPROVED, body.notes, body.approved_by, body.customer_phone)
     await db.commit()  # the approval is saved before anyone is told about it, and the row lock is released
-    result = await _notify_customer(whatsapp, inquiry)
+    if execution is not None:
+        result = _workflow_whatsapp_result(execution.context, inquiry)  # the workflow has already told the customer
+    else:
+        result = await _notify_customer(whatsapp, inquiry)
+    await _start_approved_workflow(db, ctx, inquiry)
     return ApproveResponse(**to_out(inquiry).model_dump(), whatsapp=result)  # type: ignore[arg-type]
 
 
@@ -143,7 +182,8 @@ async def reject(
     inquiry_id: uuid.UUID, body: RejectRequest, ctx: OrgContext = Depends(get_agency_context), db: AsyncSession = Depends(get_db),
 ) -> InquiryOut:
     """A human declines the inquiry."""
-    return to_out(await _decide(db, ctx, inquiry_id, InquiryStatusEnum.REJECTED, body.notes, body.approved_by))
+    inquiry, _ = await _decide(db, ctx, inquiry_id, InquiryStatusEnum.REJECTED, body.notes, body.approved_by)
+    return to_out(inquiry)
 
 
 @router.patch("/{inquiry_id}/status", response_model=InquiryOut)

@@ -9,6 +9,7 @@ from app.agent.orchestrator import AgentOrchestrator, get_agent_orchestrator
 from app.core.dependencies import OrgContext, bearer_scheme, get_public_context, resolve_org_context
 from app.database.session import get_db
 from app.schemas.chat import ChatRequest, ChatResponse, HistoryResponse
+from app.services import workflow_engine as engine
 from app.services.chat_service import chat_service
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"])
@@ -32,7 +33,11 @@ async def post_chat(
     ctx = await resolve_org_context(
         db, credentials=credentials, x_api_key=x_api_key, x_org_id=x_org_id, org_hint=request.org_id, public=True
     )
-    return await chat_service.handle_message(db, request, orchestrator, org_id=ctx.org_id)
+    response = await chat_service.handle_message(db, request, orchestrator, org_id=ctx.org_id)
+    if db.info.get(engine.PENDING_RUNS_KEY):  # an inquiry was recorded and its workflow created: commit, then start it in the background
+        await db.commit()
+        engine.start_pending_runs(db)
+    return response
 
 
 @router.get("/{session_id}/history", response_model=HistoryResponse)

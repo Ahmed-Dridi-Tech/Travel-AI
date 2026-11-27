@@ -54,6 +54,10 @@ def open_agency_endpoints(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
     from app.integrations.whatsapp import get_whatsapp_service
 
     monkeypatch.setenv("ANALYTICS_API_KEY", "")
+    from app.workers import tasks
+
+    monkeypatch.setattr(tasks, "AUTO_START", False)  # a workflow started in the background would look for rows the test never committed
+    monkeypatch.setenv("OUTBOX_ENABLED", "false")  # and no test app runs the outbox processor
     monkeypatch.setenv("REQUIRE_CONTACT_DETAILS", "false")  # tests of the contact questions ask for them explicitly
     for name in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"):  # no test may ever send a real WhatsApp message
         monkeypatch.setenv(name, "")

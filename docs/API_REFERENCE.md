@@ -112,6 +112,31 @@ Always 200. `{status: "ok"|"degraded", db: "connected"|"unreachable", app, versi
 
 ---
 
+---
+
+## Phase 3: workflows (`/api/v1/organizations/{org_id}/workflows`)
+
+Same rules as the other organization routes: the caller must be an active member of `{org_id}` (403 otherwise); an id of another
+organization is a 404. Operators and above read and decide; admins and owners create definitions.
+
+| Method | Path | Role | What |
+|---|---|---|---|
+| POST | `/definitions` | admin | Body `{name, description?, trigger_type, definition}`. `trigger_type`: `inquiry_created`, `inquiry_approved`, `manual`, `conversation_ended`, `webhook`. The graph is validated (422 `Invalid workflow: ...`); it is created `active`; the same name again is the next version. 201 |
+| GET | `/definitions` | operator | The organization's definitions, newest first |
+| GET | `/executions?status=&limit=50&offset=0` | operator | Executions with `current_node_id` and `step_count`. `status`: running, waiting_human, completed, failed, cancelled (422 otherwise); `limit` 1-200 |
+| GET | `/executions/{id}` | operator | The run: `steps` (node, type, status, output, `duration_ms`), `approvals`, `context`, and `pending_approval` (with the inquiry) while it waits |
+| GET | `/approvals/pending` | operator | Approvals waiting for a person, oldest first, each with its `inquiry` (type, destination, dates, travelers, name, phone, best time to call, agent summary) |
+| POST | `/approvals/{id}/decide` | operator | Body `{decision: "approved" \| "rejected", notes?}`. Records the decision, moves the inquiry, continues the workflow along the matching branch, and (when approved) starts the organization's `inquiry_approved` workflow. 404 for an approval of another organization, 409 when already decided |
+
+**Definition JSON.** Either a list of nodes (`{"nodes": [{"id", "type", "next", ...}]}`) or the keyed shape
+(`{"start_node": "start", "nodes": {"start": {"type": "trigger", "next_node": "check_vip"}, ...}}`); the schema is documented in
+`app/services/workflow_graph.py`. Node types: `trigger`, `condition` (`condition_expr`: `path op literal`, ops `== != > >= < <= in, not in, contains`; parsed, never evaluated),
+`action` (`action_type`: `send_whatsapp`, `update_inquiry_status`, `create_task`, `http_webhook`), `human_approval` (`timeout_seconds`, `next_node`, `reject_node`), `delay` (`delay_seconds`), `end`.
+
+**Existing endpoints that changed.** `PATCH /api/v1/inquiries/{id}/approve|reject`: when the inquiry's workflow is waiting for a human, the
+decision goes through the workflow (same response; `whatsapp` reports what the workflow's notification step did). An inquiry without a
+workflow behaves exactly as before. Approving also starts the organization's `inquiry_approved` workflow, if it has one.
+
 ## Next.js proxy routes (`web/app/api/*`)
 Browser → Next (checks header `x-dashboard-password` with `timingSafeEqual`, fails closed when `DASHBOARD_PASSWORD` unset) → FastAPI with `X-API-Key`. A 401 from FastAPI is rewritten to 502 (server key problem, not the user's).
 
