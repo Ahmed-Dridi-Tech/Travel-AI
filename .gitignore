@@ -5,13 +5,12 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-models/
 data/raw/*
 data/processed/*
 !data/**/.gitkeep
 
 # Model artifacts (large; regenerate with scripts/download_models.py and scripts/train_intent.py)
-data/models/
+/data/models/
 *.pkl
 *.bin
 *.joblib
@@ -32,3 +31,6 @@ data/temp/*
 htmlcov/
 build/
 dist/
+
+# Editor settings
+.vscode/
