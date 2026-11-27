@@ -15,7 +15,8 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.faq import find_faq, list_topics
-from app.agent.hotels import offer_recommendation, offer_summary
+from app.agent.contact import ContactInfo
+from app.agent.hotels import first_city, offer_recommendation, offer_summary
 from app.database.models import InquiryStatusEnum, InquiryTypeEnum
 from app.database.repositories import destination_repo, inquiry_repo
 from app.integrations.amadeus import AmadeusService, fold_name, get_amadeus_service, iata_code
@@ -94,7 +95,7 @@ def _clean(name: str) -> str:
 
 def _agent_summary(
     is_flight: bool, destination: str | None, departure: date | None, return_date: date | None,
-    travelers: int | None, budget: str | None,
+    travelers: int | None, budget: str | None, contact: ContactInfo | None = None,
 ) -> str:
     """What the agent collected, for the human who approves: only facts from the conversation, gaps stated as such."""
     place = destination or "(destination à préciser)"
@@ -104,7 +105,17 @@ def _agent_summary(
     else:
         dates = departure.isoformat() if departure else "dates à préciser"
     pax = f"{travelers} pers." if travelers else "voyageurs à préciser"
-    return f"Client demande {what}, {dates}, {pax}, budget : {budget or 'non précisé'}"
+    text = f"Client demande {what}, {dates}, {pax}, budget : {budget or 'non précisé'}"
+    return text + (f"\n{contact.summary_line()}" if contact else "")
+
+
+def _need_contact(contact: ContactInfo, tool_name: str, inquiry_type: str, pending: dict[str, Any]) -> ToolResult:
+    """The request is complete but nobody to call back yet: ask for the first missing detail, keep the request meanwhile."""
+    missing = contact.missing()
+    return ToolResult(
+        True, {"inquiry_type": inquiry_type, "status": "need_contact", "missing_field": missing[0], "missing_fields": missing},
+        tool_name=tool_name, state={"pending_contact": pending},
+    )
 
 
 def _recommendation(flight_data: dict[str, Any], travelers: int | None) -> str | None:
@@ -169,8 +180,12 @@ class ToolRegistry:
         *,
         message: str = "",
         language: str = "fr",
+        contact: ContactInfo | None = None,
+        resume: dict[str, Any] | None = None,
     ) -> ToolResult:
-        """Run the tool mapped to `intent`. Never raises: failures become ToolResult(success=False)."""
+        """Run the tool mapped to `intent`. Never raises: failures become ToolResult(success=False).
+        `contact`: when given, flight/hotel requests are only recorded once name, phone and callback time are all known
+        (otherwise the result is status "need_contact"); `resume`: the searches already made, when that request is continued."""
         tool = INTENT_TO_TOOL.get(intent)
         if tool is None:
             return ToolResult(success=True, data={}, tool_name="none")
@@ -183,9 +198,9 @@ class ToolRegistry:
             elif tool == "get_destination_info":
                 result = await self._get_destination_info(entities, db, language)
             elif tool == "submit_flight_inquiry":
-                result = await self._submit_inquiry(InquiryTypeEnum.FLIGHT, tool, entities, conversation_id, db, message, language)
+                result = await self._submit_inquiry(InquiryTypeEnum.FLIGHT, tool, entities, conversation_id, db, message, language, contact, resume)
             elif tool == "submit_hotel_inquiry":
-                result = await self._submit_inquiry(InquiryTypeEnum.HOTEL, tool, entities, conversation_id, db, message, language)
+                result = await self._submit_inquiry(InquiryTypeEnum.HOTEL, tool, entities, conversation_id, db, message, language, contact, resume)
             else:
                 result = self._get_faq_answer(message)
         except Exception as exc:  # noqa: BLE001 - a tool failure must never break the conversation
@@ -324,6 +339,8 @@ class ToolRegistry:
         db: AsyncSession | None,
         message: str,
         language: str,
+        contact: ContactInfo | None = None,
+        resume: dict[str, Any] | None = None,
     ) -> ToolResult:
         if db is None:
             return ToolResult(False, error="no_database", tool_name=tool_name)
@@ -358,14 +375,20 @@ class ToolRegistry:
         ]
         base = {"inquiry_type": kind.value, "missing_fields": missing}
         hotel_extra: dict[str, Any] = {}
-        if kind == InquiryTypeEnum.HOTEL:
-            outcome = await self._hotel_search(entities, tool_name)
-            if isinstance(outcome, ToolResult):
-                return outcome  # offers to choose from, or one more question: nothing is recorded yet
-            hotel_extra = outcome  # {} or a note ("no_results"): the inquiry is recorded for an advisor as before
-        if not (destination or entities.dates or entities.travelers):
-            return ToolResult(True, {**base, "status": "need_details"}, tool_name=tool_name)
-        flight_data = await self._search_flights(entities, departure) if is_flight else {}  # searched first: the best option goes on the inquiry
+        if resume is not None:  # the customer has just given the contact details: the searches are not run twice
+            hotel_extra, flight_data = resume.get("hotel_extra", {}), resume.get("flight_data", {})
+        else:
+            if kind == InquiryTypeEnum.HOTEL:
+                outcome = await self._hotel_search(entities, tool_name)
+                if isinstance(outcome, ToolResult):
+                    return outcome  # offers to choose from, or one more question: nothing is recorded yet
+                hotel_extra = outcome  # {} or a note ("no_results"): the inquiry is recorded for an advisor as before
+            if not (destination or entities.dates or entities.travelers):
+                return ToolResult(True, {**base, "status": "need_details"}, tool_name=tool_name)
+            flight_data = await self._search_flights(entities, departure) if is_flight else {}  # searched first: the best option goes on the inquiry
+            if contact is not None and contact.missing():  # ready to record, but nobody to call back yet
+                pending = {"kind": "inquiry", "extras": {"hotel_extra": hotel_extra, "flight_data": flight_data}}
+                return _need_contact(contact, tool_name, kind.value, pending)
         inquiry = await self._inquiries.create(
             db,
             conversation_id=uuid.UUID(conversation_id),
@@ -377,10 +400,12 @@ class ToolRegistry:
             budget=entities.budget,
             language=language,
             raw_message=message,
-            customer_phone=entities.phone,
+            customer_phone=(contact.phone if contact else None) or entities.phone,
             status=InquiryStatusEnum.PENDING_APPROVAL,  # the agent only collects; a human confirms on the dashboard
-            agent_summary=_agent_summary(is_flight, destination, departure, return_date, entities.travelers, entities.budget),
+            agent_summary=_agent_summary(is_flight, destination, departure, return_date, entities.travelers, entities.budget, contact),
             agent_recommendation=_recommendation(flight_data, entities.travelers),
+            customer_name=contact.name if contact else None,
+            callback_time=contact.callback_time if contact else None,
         )
         data = {
             **base, "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,
@@ -406,19 +431,23 @@ class ToolRegistry:
     def _search_name(key: str) -> str:
         """Name to look a city up with: catalogue slugs are English city names ("new-york" -> "new york")."""
         slug = resolve_destination(key)
-        return (slug or key.removeprefix("raw:")).replace("-", " ")
+        if slug is None and key.startswith("raw:"):
+            return key.removeprefix("raw:")  # a place we do not carry: searched exactly as the customer wrote it
+        return (slug or key).replace("-", " ")
 
     async def _hotel_search(self, entities: EntityResult, tool_name: str) -> ToolResult | dict[str, Any]:
         """Real hotel offers (TripAdvisor). Returns a ToolResult (offers to choose from, or one more question) or a dict
         (possibly empty) meaning "no search happened or it found nothing: record the inquiry for an advisor"."""
         service = self._hotel_provider()
-        if service is None or not entities.destinations:
+        if service is None:
             return {}
-        label = _clean(entities.destinations[0])
+        city = first_city(entities.destinations)  # "raw:Sorry" is not a city
+        label = _clean(city) if city else None
         check_in, check_out = self._stay(entities)
         today = date.today()
         missing = [
             name for name, ok in (
+                ("destination", city is not None),
                 ("dates", bool(check_in and check_out and check_in >= today and check_out > check_in)),
                 ("travelers", bool(entities.travelers)),
             ) if not ok
@@ -426,12 +455,14 @@ class ToolRegistry:
         if missing:  # nothing is recorded until there is something to search (and then to choose)
             return ToolResult(True, {"inquiry_type": "hotel", "status": "need_details", "missing_fields": missing, "destination": label,
                                      "hotel_search": "needs_details"}, tool_name=tool_name)
-        assert check_in and check_out and entities.travelers
+        assert city and check_in and check_out and entities.travelers
         try:
-            found = await service.search_hotels(self._search_name(entities.destinations[0]), check_in.isoformat(), check_out.isoformat(),
+            found = await service.search_hotels(self._search_name(city), check_in.isoformat(), check_out.isoformat(),
                                                 adults=entities.travelers, max_results=5)
         except Exception as exc:  # noqa: BLE001 - any source error: the advisor still follows up
             logger.warning("Hotel search in %s failed: %s", label, type(exc).__name__)
+            if str(exc) == "unknown city":  # TripAdvisor does not know the place: same as no result, the advisor follows up
+                return {"hotel_search": "no_results", "check_in": check_in.isoformat(), "check_out": check_out.isoformat()}
             return {}
         if not found.offers:
             return {"hotel_search": "no_results", "check_in": check_in.isoformat(), "check_out": check_out.isoformat()}
@@ -454,13 +485,14 @@ class ToolRegistry:
 
     async def confirm_hotel_choice(
         self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None, message: str, language: str,
+        contact: ContactInfo | None = None,
     ) -> ToolResult:
         """The customer picked one of the offers shown: re-price it, then record the inquiry with that exact stay.
         Never raises (same contract as `execute`)."""
         tool_name = "submit_hotel_inquiry"
         started = time.perf_counter()
         try:
-            result = await self._record_hotel_choice(chosen, entities, conversation_id, db, message, language, tool_name)
+            result = await self._record_hotel_choice(chosen, entities, conversation_id, db, message, language, tool_name, contact)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Recording the chosen hotel failed")
             result = ToolResult(False, error=f"{type(exc).__name__}: {exc}", tool_name=tool_name)
@@ -469,10 +501,12 @@ class ToolRegistry:
 
     async def _record_hotel_choice(
         self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None,
-        message: str, language: str, tool_name: str,
+        message: str, language: str, tool_name: str, contact: ContactInfo | None = None,
     ) -> ToolResult:
         if db is None:
             return ToolResult(False, error="no_database", tool_name=tool_name)
+        if contact is not None and contact.missing():  # asked before the price is re-checked: it is checked when recorded
+            return _need_contact(contact, tool_name, "hotel", {"kind": "hotel_choice", "chosen": chosen})
         offer, verified, price_changed = dict(chosen), False, None
         service = self._hotel_provider()
         describe = getattr(service, "describe_offer", None)  # the hotel's own details (amenities, breakfast, contacts)
@@ -509,9 +543,12 @@ class ToolRegistry:
             budget=entities.budget,
             language=language,
             raw_message=message,
-            customer_phone=entities.phone,
+            customer_phone=(contact.phone if contact else None) or entities.phone,
+            customer_name=contact.name if contact else None,
+            callback_time=contact.callback_time if contact else None,
             status=InquiryStatusEnum.PENDING_APPROVAL,  # the customer chose; a human still confirms with the hotel
-            agent_summary=offer_summary(offer, city) + ("" if verified else "\nAttention : prix non revérifié (indicatif, à confirmer avant toute réservation)."),
+            agent_summary=offer_summary(offer, city) + ("" if verified else "\nAttention : prix non revérifié (indicatif, à confirmer avant toute réservation).")
+            + (f"\n{contact.summary_line()}" if contact else ""),
             agent_recommendation=offer_recommendation(offer),
         )
         data: dict[str, Any] = {

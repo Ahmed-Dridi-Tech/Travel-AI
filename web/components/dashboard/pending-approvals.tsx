@@ -213,13 +213,23 @@ export function PendingApprovals({ password, onUnauthorized }: Props) {
                       <span className="font-medium">{q.agent_recommendation}</span>
                     </p>
                   )}
-                  {q.customer_phone && (
-                    <p className="text-sm">
-                      <span className="text-muted-foreground">WhatsApp : </span>
-                      <span className="font-medium">{formatPhone(q.customer_phone)}</span>
+                  <dl aria-label="Contact du client" className="grid grid-cols-1 gap-x-4 gap-y-1.5 rounded-lg bg-white/70 p-2.5 text-sm sm:grid-cols-3">
+                    {[
+                      ["Nom", q.customer_name],
+                      ["Téléphone", q.customer_phone ? formatPhone(q.customer_phone) : null],
+                      ["Meilleur moment pour appeler", q.callback_time],
+                    ].map(([label, value]) => (
+                      <div key={label} className="min-w-0">
+                        <dt className="text-xs text-muted-foreground">{label}</dt>
+                        <dd dir="auto" className={value ? "break-words font-medium" : "text-muted-foreground"}>{value ?? "—"}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {q.agent_summary && (
+                    <p className="whitespace-pre-line text-xs text-muted-foreground">
+                      {q.agent_summary.split("\n").filter((line) => !line.startsWith("Contact :")).join("\n")}
                     </p>
                   )}
-                  {q.agent_summary && <p className="whitespace-pre-line text-xs text-muted-foreground">{q.agent_summary}</p>}
                   {q.approval_notes && (
                     <p className="rounded-md bg-slate-100 px-2.5 py-1.5 text-xs text-slate-700">Note : {q.approval_notes}</p>
                   )}

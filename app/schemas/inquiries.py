@@ -33,6 +33,8 @@ class InquiryOut(BaseModel):
     language: str
     raw_message: str  # what the customer wrote
     customer_phone: str | None  # E.164, for the WhatsApp confirmation
+    customer_name: str | None  # asked by the agent before the request was recorded
+    callback_time: str | None  # best time to call, in the customer's own words
     agent_summary: str | None  # what the agent collected
     agent_recommendation: str | None  # e.g. "TU752 · 850 TND"
     approved_by: str | None

@@ -35,6 +35,8 @@ def to_out(inquiry: Inquiry) -> InquiryOut:
         destination=destination, origin=origin, departure_date=inquiry.departure_date, return_date=inquiry.return_date,
         travelers=inquiry.travelers, budget=inquiry.budget, language=inquiry.language, raw_message=inquiry.raw_message,
         customer_phone=inquiry.customer_phone,
+        customer_name=inquiry.customer_name,
+        callback_time=inquiry.callback_time,
         agent_summary=inquiry.agent_summary, agent_recommendation=inquiry.agent_recommendation,
         approved_by=inquiry.approved_by, approved_at=inquiry.approved_at, approval_notes=inquiry.approval_notes,
         created_at=inquiry.created_at,

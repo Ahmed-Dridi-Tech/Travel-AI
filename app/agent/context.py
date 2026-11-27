@@ -5,7 +5,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.agent.contact import ContactInfo, PendingContact
 from app.agent.hotels import OFFER_TTL_SECONDS, HotelRequest
+from app.nlp.entity_extractor import is_conversational_word
 from app.nlp.pipeline import OOD_LABEL, NLPResult
 
 LANGUAGE_CONFIDENCE_THRESHOLD = 0.7
@@ -26,6 +28,9 @@ class ConversationContext:
     hotel_request: HotelRequest | None = None  # stay details collected so far (city, dates, guests, budget)
     hotel_offers: list[dict[str, Any]] = field(default_factory=list)  # offers shown, waiting for the customer's choice
     hotel_offers_at: float = 0.0  # time.monotonic() when they were shown
+    contact: ContactInfo = field(default_factory=ContactInfo)  # name and callback time given so far (the phone is `phone`)
+    pending_contact: PendingContact | None = None  # a complete request waiting for the details above
+    last_reference: str | None = None  # reference of the inquiry recorded in this session ("026379EC"), for "what is my ticket?"
     turn_count: int = 0
 
     def update_from_nlp(self, nlp_result: NLPResult) -> None:
@@ -38,7 +43,7 @@ class ConversationContext:
             self.phone = nlp_result.phone
         merged: list[str] = []
         for dest in [*nlp_result.destinations, *self.last_destinations]:
-            if dest not in merged:
+            if dest not in merged and not is_conversational_word(dest):
                 merged.append(dest)
         self.last_destinations = merged[:MAX_REMEMBERED_DESTINATIONS]
         self.turn_count += 1

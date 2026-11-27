@@ -90,6 +90,15 @@ class Settings(BaseSettings):
     # Voice mode (local Whisper speech-to-text; gTTS needs no key)
     whisper_model: str = "base"
 
+    # LiveKit real-time voice: the browser joins a room with a short-lived token minted here; the voice agent (app/voice_agent)
+    # joins the same room. Without these three, GET /api/v1/voice/token answers 503 and the web app falls back to Web Speech.
+    livekit_url: str | None = None
+    livekit_api_key: str | None = None
+    livekit_api_secret: str | None = None
+    voice_token_ttl_seconds: int = 600
+    # Ask for name, phone and callback time before a flight/hotel request is recorded (off only for tests and demos).
+    require_contact_details: bool = True
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:

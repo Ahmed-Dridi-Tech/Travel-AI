@@ -29,6 +29,7 @@ def orchestrator() -> AgentOrchestrator:
         nlp=MockNLPPipeline(),
         tool_registry=ToolRegistry(weather_provider=lambda: None, exchange_provider=lambda: None),
         llm=MockLLMProvider(),
+        require_contact=False,
     )
 
 

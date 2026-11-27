@@ -43,6 +43,8 @@ export interface Inquiry {
   language: string;
   raw_message: string;
   customer_phone: string | null;
+  customer_name: string | null;
+  callback_time: string | null; // free text: "demain matin", "entre 10h et 12h"
   agent_summary: string | null;
   agent_recommendation: string | null;
   approved_by: string | null;
@@ -56,6 +58,14 @@ export type WhatsAppResult = "sent" | "failed" | "no_phone" | "not_configured";
 
 export interface ApproveResult extends Inquiry {
   whatsapp: WhatsAppResult;
+}
+
+export interface VoiceToken {
+  token: string;
+  url: string; // the LiveKit server (wss://...)
+  room: string; // = the chat session id
+  identity: string;
+  expires_in: number;
 }
 
 export interface Analytics {
@@ -159,6 +169,10 @@ export const rihlaApi = {
       headers: { "x-dashboard-password": password, "Content-Type": "application/json" },
       body: JSON.stringify({ status: "pending_approval", notes }),
     }),
+
+  /** A short-lived LiveKit token for the voice call. 503 = voice calls are not configured on the server. */
+  getVoiceToken: (sessionId: string) =>
+    request<VoiceToken>(`${API_URL}/api/v1/voice/token?session_id=${encodeURIComponent(sessionId)}`, {}, 15_000),
 
   healthCheck: () => request<{ status: string; db: string }>(`${API_URL}/health`, {}, 8_000),
 };

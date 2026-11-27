@@ -49,6 +49,7 @@ def open_agency_endpoints(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtu
     from app.integrations.whatsapp import get_whatsapp_service
 
     monkeypatch.setenv("ANALYTICS_API_KEY", "")
+    monkeypatch.setenv("REQUIRE_CONTACT_DETAILS", "false")  # tests of the contact questions ask for them explicitly
     for name in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"):  # no test may ever send a real WhatsApp message
         monkeypatch.setenv(name, "")
     if request.node.get_closest_marker("live_amadeus") is None:  # nor call the real Amadeus: only tests marked live_amadeus may

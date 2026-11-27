@@ -97,7 +97,7 @@ async def main(reset_only: bool) -> int:
         else:
             from app.agent.orchestrator import AgentOrchestrator
 
-            report = await seed_demo(db, AgentOrchestrator())
+            report = await seed_demo(db, AgentOrchestrator(require_contact=False))  # demo data: no one to ask
             await db.commit()
             for row in report:
                 flag = "" if row["intent"] == row["expected_intent"] else f"   <-- expected {row['expected_intent']}"

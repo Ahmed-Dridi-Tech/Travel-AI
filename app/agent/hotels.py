@@ -8,7 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
-from app.nlp.entity_extractor import DateEntity, EntityResult
+from app.nlp.entity_extractor import DateEntity, EntityResult, is_conversational_word
 
 OFFER_TTL_SECONDS = 1800  # Amadeus prices and rooms move: offers shown more than 30 minutes ago are not booked blindly
 MAX_CHOICE_WORDS = 10  # a choice is short ("la deuxième", "I'll take the cheapest"); longer messages are something else
@@ -42,7 +42,7 @@ class HotelRequest:
         if self.check_in and not self.check_out and newer.check_in and not newer.check_out and newer.check_in > self.check_in:
             check_in, check_out = self.check_in, newer.check_in  # "du 20 décembre" ... then "jusqu'au 27" = the check-out
         return HotelRequest(
-            city=newer.city or self.city, check_in=check_in, check_out=check_out,
+            city=(newer.city if newer.city and not is_conversational_word(newer.city) else None) or self.city, check_in=check_in, check_out=check_out,
             guests=newer.guests or self.guests, budget=newer.budget or self.budget,
         )
 
@@ -52,6 +52,11 @@ def _iso(value: str) -> date | None:
         return date.fromisoformat(value)
     except ValueError:
         return None
+
+
+def first_city(destinations: list[str]) -> str | None:
+    """The first destination that is really a place ("raw:Sorry" and the like are skipped)."""
+    return next((d for d in destinations if not is_conversational_word(d)), None)
 
 
 def request_from_entities(entities: EntityResult) -> HotelRequest:
@@ -68,7 +73,7 @@ def request_from_entities(entities: EntityResult) -> HotelRequest:
             check_in = singles[0]
             check_out = singles[1] if len(singles) > 1 else None
     return HotelRequest(
-        city=entities.destinations[0] if entities.destinations else None,
+        city=first_city(entities.destinations),
         check_in=check_in, check_out=check_out, guests=entities.travelers, budget=entities.budget,
     )
 
@@ -86,6 +91,70 @@ def apply_to_entities(request: HotelRequest, entities: EntityResult) -> EntityRe
         destinations=[request.city] if request.city else list(entities.destinations),
         dates=dates, travelers=request.guests or entities.travelers, budget=request.budget or entities.budget,
     )
+
+
+_PLACE_AFTER_HOTEL = re.compile(
+    r"(?:h[ôo]tels?|hotels?|resorts?|hostels?|riads?|séjour|sejour|stay|accommodation|hébergement|hebergement)\s+"
+    r"(?:(?:à|a|au|aux|en|dans|près\s+de|pres\s+de|vers|pour|in|at|near|around|nearby|for)\s+)(?:(?:le|la|les|l'|the)\s*)?"
+    r"(?P<name>[^\W\d_][\w'’-]*(?:\s+[^\W\d_][\w'’-]*){0,2})",
+    re.IGNORECASE,
+)
+_PLACE_AFTER_ARABIC_HOTEL = re.compile(r"(?:فندق|فنادق|اوتيل|أوتيل)\s+(?:في|ب|لـ?)\s*(?P<name>[^\s\d؟?!.,،]+(?:\s+[^\s\d؟?!.,،]+)?)")
+# words that end a place name or show that what follows "à"/"in" is not a place
+_PLACE_STOP = frozenset({
+    "du", "de", "des", "pour", "for", "from", "le", "la", "les", "the", "with", "avec", "between", "entre", "on", "en", "au", "aux",
+    "et", "and", "or", "ou", "next", "prochain", "prochaine", "cet", "cette", "ce", "this", "week", "weekend", "semaine", "mois",
+    "month", "year", "an", "annee", "from", "to", "until", "jusqu", "pas", "cher", "budget", "per", "par", "which", "that", "qui",
+    "que", "dans", "in", "at", "near", "around", "of", "a", "à", "if", "si", "please", "svp", "stp", "merci", "thanks", "thank",
+    "ce", "soir", "ce-soir", "tonight", "today", "demain", "tomorrow",
+})
+_NOT_A_PLACE = frozenset({
+    "proximite", "vendre", "partir", "moins", "petit", "grand", "plus", "bon", "bien", "prix", "cote", "coté", "centre", "ville",
+    "quelle", "quel", "quels", "combien", "how", "what", "where", "which", "any", "some", "good", "best", "cheap", "nice", "moi",
+    "vous", "toi", "you", "me", "us", "nous", "luxe", "luxury", "famille", "family", "plage", "beach", "mer", "sea", "disponible",
+    "available", "janvier", "fevrier", "mars", "avril", "mai", "juin", "juillet", "aout", "septembre", "octobre", "novembre",
+    "decembre", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+    "december", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche", "monday", "tuesday", "wednesday",
+    "thursday", "friday", "saturday", "sunday",
+})
+
+
+def place_from_hotel_request(text: str) -> str | None:
+    """The place a customer names in a hotel request ("des hôtels à Jean-Dobain ?", "hotel in Wadi Rum from 1 to 10"),
+    as typed ("raw:<Name>"), for the cities the NLP does not know. None when no place can be read from the message."""
+    arabic = _PLACE_AFTER_ARABIC_HOTEL.search(text)
+    match = _PLACE_AFTER_HOTEL.search(text)
+    raw = (match.group("name") if match else arabic.group("name") if arabic else "").strip()
+    if not raw:
+        return None
+    words: list[str] = []
+    for word in raw.split():
+        if _fold(word.strip("'’-")) in _PLACE_STOP and words:
+            break
+        words.append(word)
+    while words and _fold(words[-1]) in _PLACE_STOP:
+        words.pop()
+    name = " ".join(words).strip(" '’-")
+    if len(name) < 3 or is_conversational_word(name) or _fold(words[0]) in _NOT_A_PLACE or _fold(words[0]) in _PLACE_STOP:
+        return None
+    return "raw:" + (name.title() if name.isascii() or name.islower() or name.isupper() else name)
+
+
+YEAR_ONLY = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
+
+
+def correct_year(request: HotelRequest, text: str) -> HotelRequest:
+    """"c'est 2026, pas 2016": a message that only gives a year moves the stay in the open request to that year."""
+    years = YEAR_ONLY.findall(text)
+    if not years or not request.check_in:
+        return request
+    year = int(years[-1])  # the last one wins: "2016 ... non 2026"
+    try:
+        check_in = request.check_in.replace(year=year)
+        check_out = request.check_out.replace(year=year) if request.check_out else None
+    except ValueError:  # 29 February
+        return request
+    return replace(request, check_in=check_in, check_out=check_out)
 
 
 def has_stay_details(entities: EntityResult) -> bool:

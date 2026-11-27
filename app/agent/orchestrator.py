@@ -11,10 +11,14 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.context import ContextStore, ConversationContext
-from app.agent.hotels import HotelRequest, apply_to_entities, choose_offer, has_stay_details, request_from_entities
+from app.agent.contact import ContactInfo, PendingContact, absorb, question_for
+from app.agent.hotels import (
+    HotelRequest, apply_to_entities, choose_offer, YEAR_ONLY, correct_year, first_city, has_stay_details, place_from_hotel_request, request_from_entities,
+)
 from app.agent.prompts import (
     FALLBACK_MESSAGES,
     OOD_MESSAGES,
+    REFERENCE_LINES,
     SYSTEM_PROMPT,
     build_user_prompt,
     message_group,
@@ -33,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 HISTORY_MESSAGES = 5
 HOTEL_LIST_MAX_TOKENS = 1100  # four or five hotels with prices and amenities do not fit in the usual 500 and would be cut mid-sentence
+MISREAD_CONFIDENCE = 0.5  # below this, an intent is a guess: an open hotel request is a better reading of a message with dates or guests
 IMPLICIT_DESTINATION_INTENTS = {"weather", "destination", "hotel_inquiry", "flight_inquiry"}
 
 _TEMPORAL_FOLLOWUP = re.compile(
@@ -73,11 +78,13 @@ class AgentOrchestrator:
         tool_registry: ToolRegistry | None = None,
         llm: BaseLLMProvider | None = None,
         contexts: ContextStore | None = None,
+        require_contact: bool | None = None,
     ) -> None:
         self.nlp = nlp or get_pipeline()
         self.tool_registry = tool_registry or ToolRegistry()
         self.llm = llm or get_llm_provider()
         self.contexts = contexts or ContextStore()
+        self.require_contact = get_settings().require_contact_details if require_contact is None else require_contact
 
     async def process(self, user_message: str, session_id: str, db: AsyncSession) -> AgentResponse:
         """Handle one user message end to end. LLM or tool failures never propagate."""
@@ -87,17 +94,40 @@ class AgentOrchestrator:
 
         ctx = self.contexts.get(session_id)
         ctx.update_from_nlp(nlp)
-        nlp = self._rescue_with_context(nlp, ctx)  # "et demain ?" / "et Sousse ?" reuse the session's intent and places
-        chosen = choose_offer(nlp.original_text, ctx.pending_hotel_offers())  # "la deuxième": one of the hotels just shown
+        contact_turn = False
+        if self.require_contact:  # name / phone / callback time: read explicit statements always, bare answers when asked
+            pending = ctx.pending_contact
+            current = ctx.contact  # what the customer has given so far (the session's `phone` already holds this message's number)
+            updated, gave = absorb(current, nlp, current.missing()[0] if pending and current.missing() else None)
+            ctx.contact = updated
+            if updated.phone:
+                ctx.phone = updated.phone
+            if pending is not None and gave:
+                contact_turn = True
+                nlp = replace(nlp, intent=pending.intent, is_out_of_domain=False, ood_reason="contact_answer")
+        if not contact_turn:
+            nlp = self._rescue_with_context(nlp, ctx)  # "et demain ?" / "et Sousse ?" reuse the session's intent and places
+        chosen = None if contact_turn else choose_offer(nlp.original_text, ctx.pending_hotel_offers())  # "la deuxième": a hotel just shown
         if chosen:
             nlp = replace(nlp, intent="hotel_inquiry", is_out_of_domain=False, ood_reason="hotel_choice")
-        else:
+        elif not contact_turn:
             nlp = self._rescue_hotel_details(nlp, ctx)  # "du 20 au 27 décembre" / "2 personnes" answering a hotel question
         entities = nlp.entities
         if entities.phone is None and ctx.phone:
             entities = replace(entities, phone=ctx.phone)  # given in an earlier message of this session
-        if not chosen and nlp.intent == "hotel_inquiry" and not nlp.is_out_of_domain:
-            request = (ctx.hotel_request or HotelRequest()).merged_with(request_from_entities(entities))
+        if contact_turn and ctx.pending_contact is not None:
+            entities = replace(ctx.pending_contact.entities, phone=entities.phone or ctx.pending_contact.entities.phone)  # the request being completed
+        elif not chosen and nlp.intent == "hotel_inquiry" and not nlp.is_out_of_domain:
+            earlier = ctx.hotel_request or HotelRequest()
+            stay = request_from_entities(entities)
+            if not stay.city and not earlier.city:
+                # a city the NLP does not know ("hôtels à Jean-Dobain"): searched as typed, never dropped
+                stay = replace(stay, city=place_from_hotel_request(nlp.original_text))
+            request = earlier.merged_with(stay)
+            if not request.city:  # lost between turns: the last place the customer named
+                request = replace(request, city=first_city(ctx.last_destinations))
+            if not entities.dates and not entities.travelers:
+                request = correct_year(request, nlp.original_text)  # "c'est 2026, pas 2016"
             ctx.hotel_request = request  # the stay is completed turn by turn
             entities = apply_to_entities(request, entities)
 
@@ -126,9 +156,12 @@ class AgentOrchestrator:
         elif nlp.is_out_of_domain:
             reply = OOD_MESSAGES[group]  # canned: no LLM cost, no prompt-injection surface
         else:
-            if chosen:
+            contact = self._contact_for(ctx, entities) if self.require_contact else None
+            if contact_turn and ctx.pending_contact is not None:
+                tool_result = await self._resume_pending(ctx.pending_contact, entities, contact, str(conversation.id), db, language)  # type: ignore[arg-type]
+            elif chosen:
                 tool_result = await self.tool_registry.confirm_hotel_choice(
-                    chosen, entities, str(conversation.id), db, user_message, language
+                    chosen, entities, str(conversation.id), db, user_message, language, contact
                 )
                 if tool_result.success:
                     ctx.finish_hotel_booking()
@@ -136,13 +169,30 @@ class AgentOrchestrator:
                     ctx.hotel_offers = []  # expired or failed: the customer has to see fresh offers
             else:
                 tool_result = await self.tool_registry.execute(
-                    nlp.intent, entities, str(conversation.id), db, message=user_message, language=language
+                    nlp.intent, entities, str(conversation.id), db, message=user_message, language=language, contact=contact
                 )
                 if tool_result.state.get("hotel_offers"):
                     ctx.show_hotel_offers(tool_result.state["hotel_offers"])
                 elif nlp.intent == "hotel_inquiry":
                     ctx.hotel_offers = []  # a new hotel request without offers: the old list is no longer what is on screen
-            reply, tokens = await self._format_reply(nlp, tool_result, history, language, group, settings)
+            waiting = tool_result.state.get("pending_contact")
+            if waiting:  # complete, except for the details needed to call the customer back: keep it until they are given
+                ctx.pending_contact = PendingContact(
+                    kind=waiting["kind"], intent=nlp.intent, entities=entities, message=user_message,
+                    chosen=waiting.get("chosen"), extras=waiting.get("extras", {}),
+                )
+            elif tool_result.data.get("status") != "need_contact" and (contact_turn or nlp.intent in ("flight_inquiry", "hotel_inquiry")):
+                ctx.pending_contact = None  # recorded, replaced by a new request, or abandoned (an offer that expired, a failure); a weather question in between changes nothing
+            reference = tool_result.data.get("reference") if tool_result.success else None
+            if reference:
+                ctx.last_reference = reference
+                ctx.hotel_request = None  # recorded: the next hotel request starts from scratch
+            if tool_result.data.get("status") == "need_contact":
+                reply, tokens = question_for(tool_result.data["missing_field"], group), 0  # one canned question, no LLM
+            else:
+                reply, tokens = await self._format_reply(nlp, tool_result, history, language, group, settings, ctx.last_reference)
+            if reference and reference not in reply:  # the customer must always get the number, whatever the LLM wrote
+                reply = f"{reply.rstrip()}\n\n{REFERENCE_LINES[group].format(reference=reference)}"
 
         assistant = await message_repo.add_message(
             db, conversation.id, RoleEnum.ASSISTANT, reply, nlp.intent, nlp.intent_confidence
@@ -160,6 +210,26 @@ class AgentOrchestrator:
             llm_tokens_used=tokens,
             message_id=str(assistant.id),
             inquiry_status=tool_result.data.get("inquiry_status"),
+        )
+
+    @staticmethod
+    def _contact_for(ctx: ConversationContext, entities: Any) -> ContactInfo:
+        """Name and callback time from the session, the phone from this message or earlier ones."""
+        return ContactInfo(ctx.contact.name, ctx.contact.phone or entities.phone or ctx.phone, ctx.contact.callback_time)
+
+    async def _resume_pending(
+        self, pending: PendingContact, entities: Any, contact: ContactInfo | None, conversation_id: str, db: AsyncSession, language: str,
+    ) -> ToolResult:
+        """The customer answered a contact question: ask the next one, or record the request now that it is complete."""
+        tool_name = "submit_flight_inquiry" if pending.intent == "flight_inquiry" else "submit_hotel_inquiry"
+        if contact is not None and contact.missing():
+            kind = "flight" if pending.intent == "flight_inquiry" else "hotel"
+            missing = contact.missing()
+            return ToolResult(True, {"inquiry_type": kind, "status": "need_contact", "missing_field": missing[0], "missing_fields": missing}, tool_name=tool_name)
+        if pending.kind == "hotel_choice" and pending.chosen is not None:
+            return await self.tool_registry.confirm_hotel_choice(pending.chosen, entities, conversation_id, db, pending.message, language, contact)
+        return await self.tool_registry.execute(
+            pending.intent, entities, conversation_id, db, message=pending.message, language=language, contact=contact, resume=pending.extras,
         )
 
     @staticmethod
@@ -190,7 +260,19 @@ class AgentOrchestrator:
         """While a hotel request is open, a weak message that carries dates or a guest count answers it
         ("du 20 au 27 décembre", "2 personnes", "on est 4"): treat it as part of the hotel request."""
         weak = nlp.is_out_of_domain or nlp.intent in (OOD_LABEL, "smalltalk")
-        if ctx.hotel_request is None or not weak or nlp.ood_reason == "pipeline_error" or not has_stay_details(nlp.entities):
+        if ctx.hotel_request is None or nlp.ood_reason == "pipeline_error":
+            return nlp
+        year_fix = (  # "l'année c'est 2026": a bare year correcting the stay already given
+            ctx.hotel_request.check_in is not None and not nlp.entities.dates and not nlp.destinations
+            and bool(YEAR_ONLY.search(nlp.original_text)) and (weak or nlp.intent == "destination")
+        )
+        # "from 1 to 10 december, 2 people" can be read as a destination question or an FAQ: with a hotel request open and
+        # a real stay detail in it (a check-in or a guest count; a bare month is not one) it answers the request
+        stay_detail = request_from_entities(nlp.entities)
+        has_detail = stay_detail.check_in is not None or stay_detail.guests is not None
+        uncertain = nlp.intent_confidence < MISREAD_CONFIDENCE and not nlp.destinations and nlp.intent not in ("hotel_inquiry", "flight_inquiry")
+        misread = has_detail and (nlp.intent in ("destination", "travel_faq") or uncertain)  # "from 1 to 10 December" read as a currency question
+        if not year_fix and not misread and (not weak or not has_stay_details(nlp.entities)):
             return nlp
         return replace(nlp, intent="hotel_inquiry", is_out_of_domain=False, ood_reason="context_rescue")
 
@@ -209,8 +291,9 @@ class AgentOrchestrator:
     async def _format_reply(
         self, nlp: NLPResult, tool_result: ToolResult, history: list[LLMMessage],
         language: str, group: str, settings,  # type: ignore[no-untyped-def]
+        known_reference: str | None = None,
     ) -> tuple[str, int]:
-        prompt = build_user_prompt(nlp, tool_result, history, language)
+        prompt = build_user_prompt(nlp, tool_result, history, language, known_reference)
         try:
             response = await self.llm.complete(
                 [LLMMessage("user", prompt)],

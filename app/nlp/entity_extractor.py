@@ -44,10 +44,10 @@ _MONTH_NAMES: dict[int, list[str]] = {
 _MONTH_LOOKUP = {_fold(n): m for m, names in _MONTH_NAMES.items() for n in names}
 _MONTH_ALT = "|".join(sorted((re.escape(n) for n in _MONTH_LOOKUP), key=len, reverse=True))
 _MONTH_RE = rf"(?<!\w){_AR_PREFIX}(?P<month>{_MONTH_ALT})(?!\w)"
-_DAY = r"(?P<d>\d{1,2})(?:er|st|nd|rd|th)?"
+_DAY = r"(?P<d>\d{1,2}|premier)(?:er|st|nd|rd|th)?"  # "premier décembre" = the 1st
 
 _RANGE_RE = re.compile(
-    rf"(?<!\w)(?:du|from|de|mel|men)?\s*(?P<d1>\d{{1,2}})\s*(?:au|to|until|till|-|–|الى|الي|حتي|ل|lel|lil|hata|7ata)\s*(?P<d2>\d{{1,2}})\s+(?:de\s+|of\s+)?{_MONTH_RE}"
+    rf"(?<!\w)(?:du|from|de|mel|men)?\s*(?P<d1>\d{{1,2}}|premier)(?:er)?\s*(?:au|to|until|till|-|–|الى|الي|حتي|ل|lel|lil|hata|7ata)\s*(?P<d2>\d{{1,2}})\s+(?:de\s+|of\s+)?{_MONTH_RE}"
     rf"(?:\s+(?P<year>20\d{{2}}))?"
 )
 _ABS_NUMERIC_RE = re.compile(r"(?<!\d)(?P<d>\d{1,2})/(?P<m>\d{1,2})/(?P<year>20\d{2})(?!\d)")
@@ -147,7 +147,26 @@ class _Place:
 
 
 # spaCy's multilingual NER sometimes tags request words as places ("météo" -> LOC): never treat them as such
-_NOT_PLACES = frozenset({
+# Conversational words that are never a city, whatever the NER or the "hotel in X" reader makes of them.
+NOT_CITY_WORDS = frozenset({
+    "sorry", "yes", "no", "ok", "okay", "okey", "oui", "non", "merci", "bonjour", "bonsoir", "salut", "hello", "hi", "hey", "bye",
+    "goodbye", "heh", "hmm", "hm", "please", "svp", "stp", "voila", "parfait", "exactement", "confirmed", "confirm", "confirme",
+    "confirmer", "confirmee", "thanks", "thank", "you", "beaucoup", "daccord", "accord", "bien", "super", "great", "perfect", "exactly",
+    "sure", "certainly", "yeah", "yep", "nope", "desole", "desolee", "pardon", "excuse", "excusez", "cool", "good", "bravo",
+    "welcome", "ciao", "allo", "ah", "aha", "oh", "euh", "hein", "wow", "test", "alors", "donc", "enfin", "peut", "etre", "maybe",
+    "right", "fine", "done", "correct", "exact", "tout", "toute", "bon", "ca", "va", "cest", "tres", "very", "au", "revoir",
+    "نعم", "لا", "شكرا", "مرحبا", "اهلا", "سلام", "تمام", "اوكي", "حسنا", "طيب", "اسف", "عفوا", "فضلك", "موافق", "اكيد", "بالضبط",
+    "behi", "barcha", "yezzi", "aaslema", "asslema", "ahla", "sa7a", "saha", "iyeh", "eh", "mouch", "yaatik", "aychek", "wakhaw",
+})
+
+
+def is_conversational_word(name: str) -> bool:
+    """True when `name` ("Sorry", "raw:Oui merci", "yes please") is made only of conversational words: never a city."""
+    words = re.findall(r"[^\W\d_]+", _fold(name.removeprefix("raw:")))
+    return not words or all(w in NOT_CITY_WORDS for w in words)
+
+
+_NOT_PLACES = NOT_CITY_WORDS | frozenset({
     "meteo", "weather", "vol", "vols", "flight", "flights", "hotel", "hotels", "billet", "billets", "avion",
     "taux", "change", "visa", "budget", "plage", "voyage", "sejour", "destination", "temps", "euro", "euros",
     "dinar", "dinars", "dollar", "dollars", "trip", "travel", "tayyara",
@@ -213,6 +232,7 @@ class EntityExtractor:
             if (
                 ent["label"] in {"LOC", "GPE"}
                 and _fold(ent["text"]) not in _NOT_PLACES
+                and not is_conversational_word(ent["text"])
                 and not any(ent["start"] < p.end and p.start < ent["end"] for p in places)
             ):
                 key = f"raw:{ent['text']}"
@@ -332,7 +352,7 @@ class EntityExtractor:
         for m in _RANGE_RE.finditer(folded):
             month = _MONTH_LOOKUP[m.group("month")]
             y = self._infer_year(month, m.group("year"))
-            d1, d2 = int(m.group("d1")), int(m.group("d2"))
+            d1, d2 = (1 if m.group("d1") == "premier" else int(m.group("d1"))), int(m.group("d2"))
             if 1 <= d1 <= 31 and 1 <= d2 <= 31 and free(m.span()):
                 add(m.span(), DateEntity(m.group().strip(), f"{y}-{month:02d}-{d1:02d}/{y}-{month:02d}-{d2:02d}", "range", month))
         for m in _ABS_NUMERIC_RE.finditer(folded):
@@ -342,7 +362,7 @@ class EntityExtractor:
         for regex in (_ABS_RE, _ABS_EN_RE):
             for m in regex.finditer(folded):
                 month = _MONTH_LOOKUP[m.group("month")]
-                d = int(m.group("d"))
+                d = 1 if m.group("d") == "premier" else int(m.group("d"))
                 if not (1 <= d <= 31) or not free(m.span()) or not self._month_ok(folded, m, month):
                     continue
                 y = self._infer_year(month, m.group("year"))

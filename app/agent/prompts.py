@@ -19,7 +19,7 @@ Rules you must always follow:
 2. Never invent prices, flight schedules, hotel availability or weather data.
 3. If tool data is unavailable, say so clearly and offer to take an inquiry.
 4. Always respond in the same language as the customer's message.
-5. For flight/hotel bookings, confirm you've recorded their inquiry.
+5. Say a flight/hotel request is recorded ONLY when TOOL_DATA has status "recorded", and then always give its reference (the short code in TOOL_DATA). Otherwise never say or imply anything was recorded or saved: ask for what is missing.
 6. Be concise: maximum 3 sentences for simple queries.
 7. If you don't understand, ask ONE clarifying question.
 8. Never mention tools, TOOL_DATA, "the system" or how you obtained the information: answer the customer directly.
@@ -53,6 +53,11 @@ OOD_MESSAGES = {
     "fr": "Je suis spécialisé dans le voyage en Tunisie. Puis-je vous aider avec une destination, un vol ou un hôtel ?",
     "en": "I specialise in travel to Tunisia. Can I help you with a destination, a flight or a hotel?",
     "ar": "أنا متخصص في السفر إلى تونس. هل يمكنني مساعدتك في وجهة أو رحلة أو فندق؟",
+}
+REFERENCE_LINES = {
+    "fr": "Votre numéro de référence : {reference} (à indiquer à votre conseiller).",
+    "en": "Your reference number: {reference} (quote it to your advisor).",
+    "ar": "رقم مرجع طلبك: {reference} (قدّمه لمستشارك).",
 }
 FALLBACK_MESSAGES = {
     "fr": "Je rencontre une difficulté technique. Puis-je vous rappeler ?",
@@ -105,9 +110,9 @@ def _situation_hint(tool_name: str, error: str | None, data: dict) -> str:  # ty
             "reconfirmed. Never say the room is booked or guaranteed, and never promise a delay."
         )
     if data.get("hotel_search") == "no_results":
-        return "No hotel was available for those dates: say so, say the request was recorded so an advisor can look for alternatives, and offer other dates."
+        return "No hotel was found for that place and those dates: say so, say the request was recorded (give its reference) so an advisor can look for alternatives, and offer other dates."
     if data.get("hotel_search") == "needs_details":
-        return "To search hotels you still need the missing fields: ask for them in ONE short question (dates = check-in and check-out; travelers = how many guests)."
+        return "Nothing is recorded yet (do not say it was). To search hotels you still need the missing fields: ask for them in ONE short question (destination = which city; dates = check-in and check-out; travelers = how many guests)."
     if data.get("flight_options"):
         return (
             "Confirm the inquiry is recorded (with its reference), then present EVERY option from flight_options as a numbered list "
@@ -120,7 +125,7 @@ def _situation_hint(tool_name: str, error: str | None, data: dict) -> str:  # ty
         return "Confirm the inquiry is recorded; say no flights were found for that date and an advisor will look for alternatives."
     if tool_name.startswith("submit_"):
         if data.get("status") == "need_details":
-            return "Nothing was recorded yet: ask for the missing fields (destination, dates, travelers) in one question."
+            return "Nothing was recorded yet (do not say it was): ask for the missing fields (destination, dates, travelers) in one question."
         return (
             "Confirm the request was recorded (give its reference) and passed to the agency team, who will contact the customer "
             "to confirm the details. Never promise a delay, availability or a price, and never say anything is booked. "
@@ -138,6 +143,7 @@ def build_user_prompt(
     tool_result,  # ToolResult (imported lazily by callers to avoid a cycle)
     conversation_history: list[LLMMessage],
     language: str | None = None,
+    known_reference: str | None = None,
 ) -> str:
     """Compact prompt (well under 800 tokens): language rule, recent turns, tool outcome."""
     lang = language or nlp_result.language
@@ -156,6 +162,11 @@ def build_user_prompt(
             lines.append(f"{TOOL_DATA_LABEL} {_shorten(json.dumps(tool_result.data, ensure_ascii=False, default=str), MAX_TOOL_JSON_CHARS)}")
     else:
         lines.append(f"{TOOL_ERROR_LABEL} {tool_result.error}")
+    if known_reference and not tool_result.data.get("reference"):
+        lines.append(  # the customer's own reference, so "what is my ticket?" is answered, never "I have no number"
+            f"Reference of the request already recorded for this customer: {known_reference}. "
+            "If they ask for their ticket, reference or number, give exactly this code."
+        )
     if lang in ("ar", "tun_ar"):
         lines.append(ARABIC_WEATHER_INSTRUCTION)
     lines.append("Guidance: " + _situation_hint(tool_result.tool_name, None if tool_result.success else tool_result.error, tool_result.data))
