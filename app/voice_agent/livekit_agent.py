@@ -119,10 +119,21 @@ def spoken_text(text: str, limit: int = SPOKEN_LIMIT) -> str:
     return (cut[: ends[-1]] if ends else cut.rsplit(" ", 1)[0]).strip()
 
 
+ORG_ROOM_SEPARATOR = "__"  # a room of an organization is "<org id>__<chat session id>" (see GET /api/v1/voice/token)
+
+
+def split_room(room_name: str) -> tuple[str | None, str]:
+    """(organization id or None, chat session id) of a room. Only a UUID before "__" counts as an organization."""
+    org, separator, rest = room_name.partition(ORG_ROOM_SEPARATOR)
+    if separator and re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", org):
+        return org.lower(), rest[:128]
+    return None, room_name[:128]
+
+
 def chat_session_id(room_name: str) -> str:
     """The Rihla conversation of a call. The web app names the room after the chat session, so the voice turns land in the
     same conversation as the typed ones; any other room (e.g. the LiveKit Playground) simply gets a conversation of its own."""
-    return room_name[:128]
+    return split_room(room_name)[1]
 
 
 def tts_language(reply_language: str) -> str:
@@ -193,13 +204,17 @@ class LocalBrain:
             self._engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
         return self._engine
 
-    async def reply(self, text: str, session_id: str) -> ReplyResult:
+    async def reply(self, text: str, session_id: str, org_id: str | None = None) -> ReplyResult:
+        import uuid
+
         from sqlalchemy.ext.asyncio import AsyncSession
+
+        from app.core.constants import DEMO_ORG_ID
 
         if self._orchestrator is None:
             await asyncio.to_thread(self.warm)
         async with AsyncSession(self._engine_for_this_loop(), expire_on_commit=False) as db:
-            result = await self._orchestrator.process(text, session_id, db)
+            result = await self._orchestrator.process(text, session_id, db, org_id=uuid.UUID(org_id) if org_id else DEMO_ORG_ID)
             await db.commit()
         return ReplyResult(result.response_text, result.language, result.intent, result.tool_used)
 
@@ -218,7 +233,10 @@ class HttpBrain:
         with contextlib.suppress(Exception):
             await self._client.get(self._url.removesuffix("/api/v1/chat") + "/health")
 
-    async def reply(self, text: str, session_id: str) -> ReplyResult:
+    async def reply(self, text: str, session_id: str, org_id: str | None = None) -> ReplyResult:
+        # `org_id` is not sent: the API decides the organization from credentials, and this brain has none yet. Calls of an
+        # organization through the HTTP brain (LiveKit Cloud image) are recorded under the demo organization until it
+        # carries a per-organization API key.
         response = await self._client.post(self._url, json={"session_id": session_id, "message": text})
         response.raise_for_status()
         data = response.json()
@@ -405,7 +423,7 @@ class _BrainLLM(llm.LLM):
 class RihlaVoiceAgent(Agent):
     """LiveKit supplies audio in and out; the answer to every sentence comes from Rihla's own brain."""
 
-    def __init__(self, brain: LocalBrain | HttpBrain, voice: tts.TTS, session_id: str) -> None:
+    def __init__(self, brain: LocalBrain | HttpBrain, voice: tts.TTS, session_id: str, org_id: str | None = None) -> None:
         super().__init__(
             instructions="Rihla, travel assistant for Tunisian agencies. Answers come from the Rihla orchestrator.",
             llm=_BrainLLM(),
@@ -413,6 +431,7 @@ class RihlaVoiceAgent(Agent):
         self._brain = brain
         self._voice = voice
         self._session_id = session_id
+        self._org_id = org_id
 
     async def llm_node(
         self, chat_ctx: llm.ChatContext, tools: list[llm.Tool], model_settings: Any
@@ -421,7 +440,9 @@ class RihlaVoiceAgent(Agent):
         if not text:
             return
         try:
-            reply = await self._brain.reply(text, self._session_id)
+            reply = await (
+                self._brain.reply(text, self._session_id, org_id=self._org_id) if self._org_id else self._brain.reply(text, self._session_id)
+            )
         except Exception:  # noqa: BLE001 - the call must go on whatever happens to one answer
             logger.exception("Rihla brain failed for session %s", self._session_id)
             reply = ReplyResult(FALLBACK_REPLY, FALLBACK_LANGUAGE)
@@ -511,7 +532,7 @@ server.setup_fnc = prewarm
 
 @server.rtc_session()
 async def entrypoint(ctx: JobContext) -> None:
-    session_id = chat_session_id(ctx.room.name)  # one Rihla conversation per room; it shows up on the dashboard
+    org_id, session_id = split_room(ctx.room.name)  # one Rihla conversation per room, in the room's organization; it shows up on the dashboard
     voice = build_tts()
     brain = ctx.proc.userdata["brain"]
     warming = asyncio.create_task(brain.warm_connections())  # runs while the session starts and the greeting plays
@@ -521,7 +542,7 @@ async def entrypoint(ctx: JobContext) -> None:
         tts=voice,
         turn_handling=TURN_HANDLING,  # type: ignore[arg-type]
     )
-    await session.start(agent=RihlaVoiceAgent(brain, voice, session_id), room=ctx.room)
+    await session.start(agent=RihlaVoiceAgent(brain, voice, session_id, org_id), room=ctx.room)
     set_voice_language(voice, FALLBACK_LANGUAGE)
     await session.say(GREETING)
     await warming

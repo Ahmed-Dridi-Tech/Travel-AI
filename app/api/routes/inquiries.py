@@ -1,6 +1,8 @@
-"""Agency endpoints for the human-in-the-loop approval of flight/hotel inquiries.
+"""Agency endpoints for the human-in-the-loop approval of flight/hotel inquiries, for the caller's organization only.
 
-Same protection as the analytics endpoint: when ANALYTICS_API_KEY is set, every call needs the X-API-Key header."""
+Same credentials as the analytics endpoint (JWT of an operator or above, organization API key, or the legacy shared key).
+An inquiry of another organization is "not found" (404), never readable and never decidable. Who decided is taken from the
+signed-in user, not from the request body; the body's `approved_by` is used only by API-key callers."""
 
 import logging
 import uuid
@@ -8,17 +10,18 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.routes.analytics import require_analytics_key
+from app.core.dependencies import OrgContext, get_agency_context
 from app.database.models import Inquiry, InquiryStatusEnum, InquiryTypeEnum
 from app.database.models.base import utcnow
 from app.database.repositories import inquiry_repo
 from app.database.session import get_db
 from app.integrations.whatsapp import WhatsAppService, get_whatsapp_service
 from app.schemas.inquiries import ApproveRequest, ApproveResponse, InquiryOut, PendingCount, RejectRequest, StatusUpdate
+from app.services import audit_service
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/inquiries", tags=["inquiries"], dependencies=[Depends(require_analytics_key)])
+router = APIRouter(prefix="/inquiries", tags=["inquiries"])
 
 AWAITING_DECISION = {InquiryStatusEnum.PENDING_APPROVAL, InquiryStatusEnum.PENDING}  # PENDING: inquiries from before the workflow
 TERMINAL_STATUSES = {
@@ -47,8 +50,8 @@ def to_out(inquiry: Inquiry) -> InquiryOut:
     )
 
 
-async def _load_for_update(db: AsyncSession, inquiry_id: uuid.UUID) -> Inquiry:
-    inquiry = await inquiry_repo.get_for_update(db, inquiry_id)
+async def _load_for_update(db: AsyncSession, inquiry_id: uuid.UUID, org_id: uuid.UUID) -> Inquiry:
+    inquiry = await inquiry_repo.get_for_update(db, inquiry_id, org_id=org_id)
     if inquiry is None:
         raise HTTPException(status_code=404, detail="Inquiry not found")
     return inquiry
@@ -64,16 +67,22 @@ def get_whatsapp() -> WhatsAppService | None:
 
 
 async def _decide(
-    db: AsyncSession, inquiry_id: uuid.UUID, status: InquiryStatusEnum, notes: str | None, who: str | None,
+    db: AsyncSession, ctx: OrgContext, inquiry_id: uuid.UUID, status: InquiryStatusEnum, notes: str | None, who: str | None,
     customer_phone: str | None = None,
 ) -> Inquiry:
-    inquiry = await _load_for_update(db, inquiry_id)
+    inquiry = await _load_for_update(db, inquiry_id, ctx.org_id)
+    who = ctx.actor_name or who  # a signed-in decider cannot be impersonated by the request body
     if inquiry.status not in AWAITING_DECISION:  # a decision is final: no double approvals, no flipping approved <-> rejected
         raise HTTPException(status_code=409, detail=f"Inquiry is already {inquiry.status.value}")
     values: dict[str, object] = {"status": status, "approved_by": who, "approved_at": utcnow(), "approval_notes": notes}
     if customer_phone:
         values["customer_phone"] = customer_phone  # the agent confirmed or corrected the number
-    return await inquiry_repo.update(db, inquiry, **values)
+    inquiry = await inquiry_repo.update(db, inquiry, **values)
+    await audit_service.record(
+        db, f"inquiry.{status.value}", organization_id=ctx.org_id, user_id=ctx.user.id if ctx.user else None,
+        resource_type="inquiry", resource_id=inquiry.id, payload={"source": ctx.source, "by": who},
+    )
+    return inquiry
 
 
 async def _notify_customer(whatsapp: WhatsAppService | None, inquiry: Inquiry) -> str:
@@ -104,44 +113,54 @@ async def _notify_customer(whatsapp: WhatsAppService | None, inquiry: Inquiry) -
 async def list_inquiries(
     status: InquiryStatusEnum | None = Query(default=None, description="e.g. pending_approval"),
     limit: int = Query(20, ge=1, le=100),
+    ctx: OrgContext = Depends(get_agency_context),
     db: AsyncSession = Depends(get_db),
 ) -> list[InquiryOut]:
     """Inquiries, newest first, optionally restricted to one status."""
-    return [to_out(i) for i in await inquiry_repo.list_filtered(db, status, limit)]
+    return [to_out(i) for i in await inquiry_repo.list_filtered(db, status, limit, org_id=ctx.org_id)]
 
 
 @router.get("/pending-count", response_model=PendingCount)
-async def pending_count(db: AsyncSession = Depends(get_db)) -> PendingCount:
+async def pending_count(ctx: OrgContext = Depends(get_agency_context), db: AsyncSession = Depends(get_db)) -> PendingCount:
     """How many inquiries wait for a decision (a cheap call for the dashboard badge)."""
-    return PendingCount(pending_approvals=await inquiry_repo.count_by_status(db, InquiryStatusEnum.PENDING_APPROVAL))
+    return PendingCount(pending_approvals=await inquiry_repo.count_by_status(db, InquiryStatusEnum.PENDING_APPROVAL, org_id=ctx.org_id))
 
 
 @router.patch("/{inquiry_id}/approve", response_model=ApproveResponse)
 async def approve(
-    inquiry_id: uuid.UUID, body: ApproveRequest, db: AsyncSession = Depends(get_db),
+    inquiry_id: uuid.UUID, body: ApproveRequest, ctx: OrgContext = Depends(get_agency_context), db: AsyncSession = Depends(get_db),
     whatsapp: WhatsAppService | None = Depends(get_whatsapp),
 ) -> ApproveResponse:
     """A human confirms the inquiry; the customer then gets a WhatsApp confirmation when we have their number."""
-    inquiry = await _decide(db, inquiry_id, InquiryStatusEnum.APPROVED, body.notes, body.approved_by, body.customer_phone)
+    inquiry = await _decide(db, ctx, inquiry_id, InquiryStatusEnum.APPROVED, body.notes, body.approved_by, body.customer_phone)
     await db.commit()  # the approval is saved before anyone is told about it, and the row lock is released
     result = await _notify_customer(whatsapp, inquiry)
     return ApproveResponse(**to_out(inquiry).model_dump(), whatsapp=result)  # type: ignore[arg-type]
 
 
 @router.patch("/{inquiry_id}/reject", response_model=InquiryOut)
-async def reject(inquiry_id: uuid.UUID, body: RejectRequest, db: AsyncSession = Depends(get_db)) -> InquiryOut:
+async def reject(
+    inquiry_id: uuid.UUID, body: RejectRequest, ctx: OrgContext = Depends(get_agency_context), db: AsyncSession = Depends(get_db),
+) -> InquiryOut:
     """A human declines the inquiry."""
-    return to_out(await _decide(db, inquiry_id, InquiryStatusEnum.REJECTED, body.notes, body.approved_by))
+    return to_out(await _decide(db, ctx, inquiry_id, InquiryStatusEnum.REJECTED, body.notes, body.approved_by))
 
 
 @router.patch("/{inquiry_id}/status", response_model=InquiryOut)
-async def update_status(inquiry_id: uuid.UUID, body: StatusUpdate, db: AsyncSession = Depends(get_db)) -> InquiryOut:
+async def update_status(
+    inquiry_id: uuid.UUID, body: StatusUpdate, ctx: OrgContext = Depends(get_agency_context), db: AsyncSession = Depends(get_db),
+) -> InquiryOut:
     """Any other transition (for example approved -> handled), or adding notes without deciding."""
-    inquiry = await _load_for_update(db, inquiry_id)
+    inquiry = await _load_for_update(db, inquiry_id, ctx.org_id)
     target = InquiryStatusEnum(body.status)
     if inquiry.status in TERMINAL_STATUSES and target in REOPENING_STATUSES:
         raise HTTPException(status_code=409, detail="Inquiry is already in a terminal state and cannot be reopened.")
     values: dict[str, object] = {"status": target}
     if body.notes is not None:
         values["approval_notes"] = body.notes
-    return to_out(await inquiry_repo.update(db, inquiry, **values))
+    inquiry = await inquiry_repo.update(db, inquiry, **values)
+    await audit_service.record(
+        db, "inquiry.status_changed", organization_id=ctx.org_id, user_id=ctx.user.id if ctx.user else None,
+        resource_type="inquiry", resource_id=inquiry.id, payload={"source": ctx.source, "status": target.value},
+    )
+    return to_out(inquiry)

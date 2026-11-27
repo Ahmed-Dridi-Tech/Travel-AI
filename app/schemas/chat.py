@@ -1,5 +1,6 @@
 """Chat API schemas."""
 
+import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
@@ -10,6 +11,7 @@ class ChatRequest(BaseModel):
 
     session_id: str = Field(min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=1000)
+    org_id: uuid.UUID | None = None  # which organization, for a signed-in user with several (or X-Org-Id); ignored with an API key
     industry: str | None = None  # demo persona: travel | medical | realestate (anything else = travel, never an error)
 
     @field_validator("industry", mode="before")

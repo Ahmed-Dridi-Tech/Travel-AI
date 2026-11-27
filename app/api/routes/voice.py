@@ -12,6 +12,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
 from app.core.config import get_settings
+from app.core.constants import DEMO_ORG_ID
+from app.core.dependencies import OrgContext, get_public_context
 from app.core.ratelimit import RateLimiter  # noqa: F401 - also importable from here
 from app.integrations.stt import STTError, WhisperSTT, get_whisper_stt, model_is_cached, whisper_installed
 from app.integrations.tts import GTTSService, TTSError, get_tts_service
@@ -24,7 +26,10 @@ TEMP_DIR = Path(__file__).resolve().parents[3] / "data" / "temp"
 ALLOWED_SUFFIXES = {".wav", ".mp3", ".webm", ".ogg", ".m4a"}
 MAX_AUDIO_BYTES = 10 * 1024 * 1024  # ~5 minutes of 16 kHz WAV; the endpoint is CPU-heavy, keep it bounded
 MAX_TTS_CHARS = 500  # gTTS limit
-SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{1,128}$"  # chat session ids are UUIDs; the id becomes the LiveKit room name, so keep it tame
+SESSION_ID_PATTERN = r"^(?:[A-Za-z0-9-]|_[A-Za-z0-9-])*_?$"  # letters, digits, "-" and single "_" (never "__"); 1-128 characters (see the Query)  # chat session ids are UUIDs; the id becomes (part of) the LiveKit room name, so keep it tame
+# "__" is reserved: a room of an organization other than the demo is "<org id>__<session id>", and no session id may contain it,
+# so nobody can pick a session id that lands in another organization's room.
+ORG_ROOM_SEPARATOR = "__"
 TOKEN_RATE_LIMIT = 10  # tokens per client per window: every token can start a voice agent job, which costs STT, LLM and TTS
 TOKEN_RATE_WINDOW_SECONDS = 60.0
 
@@ -117,7 +122,9 @@ async def synthesize(request: SynthesizeRequest, tts: GTTSService = Depends(get_
 
 
 @router.get("/token", response_model=VoiceTokenResponse)
-async def voice_token(request: Request, session_id: str = Query(..., pattern=SESSION_ID_PATTERN)) -> VoiceTokenResponse:
+async def voice_token(
+    request: Request, session_id: str = Query(..., min_length=1, max_length=128, pattern=SESSION_ID_PATTERN), ctx: OrgContext = Depends(get_public_context),
+) -> VoiceTokenResponse:
     """A short-lived LiveKit token for room `session_id`: the browser publishes its microphone and plays the agent's voice.
 
     The token can only join that one room, publish the microphone (no camera, screen or data) and subscribe. The room is created
@@ -132,6 +139,7 @@ async def voice_token(request: Request, session_id: str = Query(..., pattern=SES
     except ImportError as exc:
         logger.error("livekit-api is not installed")
         raise HTTPException(503, "Voice calls are not available") from exc
+    room = session_id if ctx.org_id == DEMO_ORG_ID else f"{ctx.org_id}{ORG_ROOM_SEPARATOR}{session_id}"
     identity = f"web-{uuid.uuid4().hex[:12]}"
     ttl = max(settings.voice_token_ttl_seconds, 60)
     token = (
@@ -140,12 +148,12 @@ async def voice_token(request: Request, session_id: str = Query(..., pattern=SES
         .with_name("Customer")
         .with_ttl(timedelta(seconds=ttl))
         .with_grants(api.VideoGrants(
-            room_join=True, room=session_id, can_publish=True, can_subscribe=True, can_publish_data=False,
+            room_join=True, room=room, can_publish=True, can_subscribe=True, can_publish_data=False,
             can_publish_sources=["microphone"],
         ))
         .to_jwt()
     )
-    return VoiceTokenResponse(token=token, url=str(settings.livekit_url), room=session_id, identity=identity, expires_in=ttl)
+    return VoiceTokenResponse(token=token, url=str(settings.livekit_url), room=room, identity=identity, expires_in=ttl)
 
 
 @router.get("/health")
