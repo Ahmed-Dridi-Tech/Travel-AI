@@ -1,5 +1,6 @@
 """Tools the agent may call. Each tool returns real data (API or local DB) or an explicit failure."""
 
+import asyncio
 import json
 import logging
 import re
@@ -43,6 +44,73 @@ INTENT_TO_TOOL: dict[str, str | None] = {
     "smalltalk": None,
     "out_of_domain": None,
 }
+
+
+# ------------------------------------------------------------------ the tool catalogue
+SIDE_EFFECTS = ("none", "read", "write", "external")  # nothing / reads our database / writes our database / calls another service
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    """What a tool is, declared once: an agent version enables tools by `name`, the API lists them, the registry enforces them."""
+
+    name: str  # the name used in an agent's tool_config
+    description: str  # human-readable
+    intent_triggers: tuple[str, ...]  # the NLP intents that run it
+    input_schema: dict[str, str]  # the entities it reads; "?" marks an optional one
+    side_effect: str  # none | read | write | external
+    requires_auth: bool  # does it need an organization API key of its own (a connector)? No tool does yet
+    timeout_seconds: int  # a tool that overruns answers "timeout" instead of freezing the conversation (writes are never cut short)
+
+
+TOOL_REGISTRY: dict[str, ToolDefinition] = {
+    "weather": ToolDefinition(
+        name="weather", description="Current weather and a five-day forecast for a destination",
+        intent_triggers=("weather",), input_schema={"city": "string", "dates": "date[]?"},
+        side_effect="external", requires_auth=False, timeout_seconds=10,
+    ),
+    "exchange_rate": ToolDefinition(
+        name="exchange_rate", description="Exchange rate between two currencies (TND, EUR, USD, GBP, CHF...)",
+        intent_triggers=("currency",), input_schema={"currencies": "string[]", "amount": "number?"},
+        side_effect="external", requires_auth=False, timeout_seconds=10,
+    ),
+    "destination_info": ToolDefinition(
+        name="destination_info", description="Facts about a destination from the organization's catalogue (and the shared one)",
+        intent_triggers=("destination",), input_schema={"destinations": "string[]"},
+        side_effect="read", requires_auth=False, timeout_seconds=5,
+    ),
+    "hotel_search": ToolDefinition(
+        name="hotel_search", description="Searches priced hotel offers for a stay and lets the customer pick one",
+        intent_triggers=("hotel_inquiry",), input_schema={"city": "string", "dates": "date[]", "travelers": "integer", "budget": "string?"},
+        side_effect="external", requires_auth=False, timeout_seconds=45,
+    ),
+    "flight_inquiry": ToolDefinition(
+        name="flight_inquiry", description="Searches flights for a route and date and records the request for an advisor",
+        intent_triggers=("flight_inquiry",), input_schema={"origin": "string", "destination": "string", "dates": "date[]", "travelers": "integer"},
+        side_effect="write", requires_auth=False, timeout_seconds=30,
+    ),
+    "faq": ToolDefinition(
+        name="faq", description="Answers frequently asked travel questions (visas, documents, customs, health...)",
+        intent_triggers=("travel_faq",), input_schema={"message": "string"},
+        side_effect="none", requires_auth=False, timeout_seconds=2,
+    ),
+    "create_inquiry": ToolDefinition(
+        name="create_inquiry", description="Records the customer's request (with name, phone and callback time) for a human to approve",
+        intent_triggers=(), input_schema={"inquiry_type": "string", "details": "object", "contact": "object"},
+        side_effect="write", requires_auth=False, timeout_seconds=15,
+    ),
+}
+
+# intent -> the tool that answers it (what execute() consults to decide whether an agent may run it)
+TOOL_FOR_INTENT: dict[str, str] = {intent: tool.name for tool in TOOL_REGISTRY.values() for intent in tool.intent_triggers}
+
+
+def get_enabled_tools(tool_config: dict[str, Any] | None) -> dict[str, ToolDefinition]:
+    """The tools an agent version may use. An empty or missing `enabled_tools` enables every tool (how agents behaved before
+    tools were configurable); unknown names are ignored."""
+    config = tool_config or {}
+    enabled = config.get("enabled_tools") or list(TOOL_REGISTRY)
+    return {name: tool for name, tool in TOOL_REGISTRY.items() if name in enabled}
 
 
 @dataclass
@@ -184,31 +252,55 @@ class ToolRegistry:
         contact: ContactInfo | None = None,
         resume: dict[str, Any] | None = None,
         org_id: uuid.UUID = DEMO_ORG_ID,
+        enabled_tools: frozenset[str] | None = None,
     ) -> ToolResult:
         """Run the tool mapped to `intent`. Never raises: failures become ToolResult(success=False).
         `contact`: when given, flight/hotel requests are only recorded once name, phone and callback time are all known
-        (otherwise the result is status "need_contact"); `resume`: the searches already made, when that request is continued."""
+        (otherwise the result is status "need_contact"); `resume`: the searches already made, when that request is continued.
+        `enabled_tools`: the tool names (TOOL_REGISTRY) an agent version allows; None = all of them."""
         tool = INTENT_TO_TOOL.get(intent)
         if tool is None:
             return ToolResult(success=True, data={}, tool_name="none")
+        definition = TOOL_REGISTRY.get(TOOL_FOR_INTENT.get(intent, ""))
+        if enabled_tools is not None and definition is not None and definition.name not in enabled_tools:
+            return ToolResult(False, error=f"tool_disabled:{definition.name}", tool_name=tool)
         started = time.perf_counter()
         try:
-            if tool == "get_weather":
-                result = await self._get_weather(entities, language)
-            elif tool == "get_exchange_rate":
-                result = await self._get_exchange_rate(entities)
-            elif tool == "get_destination_info":
-                result = await self._get_destination_info(entities, db, language, org_id)
-            elif tool == "submit_flight_inquiry":
-                result = await self._submit_inquiry(InquiryTypeEnum.FLIGHT, tool, entities, conversation_id, db, message, language, contact, resume, org_id)
-            elif tool == "submit_hotel_inquiry":
-                result = await self._submit_inquiry(InquiryTypeEnum.HOTEL, tool, entities, conversation_id, db, message, language, contact, resume, org_id)
-            else:
-                result = self._get_faq_answer(message)
+            result = await self._dispatch(tool, definition, intent, entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools)
+        except asyncio.TimeoutError:
+            logger.warning("Tool %s timed out after %s s", tool, definition.timeout_seconds if definition else "?")
+            result = ToolResult(False, error="timeout", tool_name=tool)
         except Exception as exc:  # noqa: BLE001 - a tool failure must never break the conversation
             logger.exception("Tool %s failed", tool)
             result = ToolResult(False, error=f"{type(exc).__name__}: {exc}", tool_name=tool)
         result.execution_time_ms = (time.perf_counter() - started) * 1000
+        return result
+
+    async def _dispatch(
+        self, tool: str, definition: ToolDefinition | None, intent: str, entities: EntityResult, conversation_id: str, db: AsyncSession | None,
+        message: str, language: str, contact: ContactInfo | None, resume: dict[str, Any] | None, org_id: uuid.UUID,
+        enabled_tools: frozenset[str] | None,
+    ) -> ToolResult:
+        """Runs the handler of `tool`, cut off after the definition's timeout (never a tool that writes: half a write is worse than a slow one)."""
+        timeout = definition.timeout_seconds if definition is not None and definition.side_effect != "write" else None
+        return await asyncio.wait_for(self._handler(tool, entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools), timeout)
+
+    async def _handler(
+        self, tool: str, entities: EntityResult, conversation_id: str, db: AsyncSession | None, message: str, language: str,
+        contact: ContactInfo | None, resume: dict[str, Any] | None, org_id: uuid.UUID, enabled_tools: frozenset[str] | None,
+    ) -> ToolResult:
+        if tool == "get_weather":
+            result = await self._get_weather(entities, language)
+        elif tool == "get_exchange_rate":
+            result = await self._get_exchange_rate(entities)
+        elif tool == "get_destination_info":
+            result = await self._get_destination_info(entities, db, language, org_id)
+        elif tool == "submit_flight_inquiry":
+            result = await self._submit_inquiry(InquiryTypeEnum.FLIGHT, tool, entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools)
+        elif tool == "submit_hotel_inquiry":
+            result = await self._submit_inquiry(InquiryTypeEnum.HOTEL, tool, entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools)
+        else:
+            result = self._get_faq_answer(message)
         return result
 
     # ------------------------------------------------------------------ weather
@@ -344,6 +436,7 @@ class ToolRegistry:
         contact: ContactInfo | None = None,
         resume: dict[str, Any] | None = None,
         org_id: uuid.UUID = DEMO_ORG_ID,
+        enabled_tools: frozenset[str] | None = None,
     ) -> ToolResult:
         if db is None:
             return ToolResult(False, error="no_database", tool_name=tool_name)
@@ -389,6 +482,8 @@ class ToolRegistry:
             if not (destination or entities.dates or entities.travelers):
                 return ToolResult(True, {**base, "status": "need_details"}, tool_name=tool_name)
             flight_data = await self._search_flights(entities, departure) if is_flight else {}  # searched first: the best option goes on the inquiry
+            if enabled_tools is not None and "create_inquiry" not in enabled_tools:  # this agent may search but not record requests
+                return ToolResult(False, error="tool_disabled:create_inquiry", tool_name=tool_name)
             if contact is not None and contact.missing():  # ready to record, but nobody to call back yet
                 pending = {"kind": "inquiry", "extras": {"hotel_extra": hotel_extra, "flight_data": flight_data}}
                 return _need_contact(contact, tool_name, kind.value, pending)
@@ -509,14 +604,14 @@ class ToolRegistry:
 
     async def confirm_hotel_choice(
         self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None, message: str, language: str,
-        contact: ContactInfo | None = None, org_id: uuid.UUID = DEMO_ORG_ID,
+        contact: ContactInfo | None = None, org_id: uuid.UUID = DEMO_ORG_ID, enabled_tools: frozenset[str] | None = None,
     ) -> ToolResult:
         """The customer picked one of the offers shown: re-price it, then record the inquiry with that exact stay.
         Never raises (same contract as `execute`)."""
         tool_name = "submit_hotel_inquiry"
         started = time.perf_counter()
         try:
-            result = await self._record_hotel_choice(chosen, entities, conversation_id, db, message, language, tool_name, contact, org_id)
+            result = await self._record_hotel_choice(chosen, entities, conversation_id, db, message, language, tool_name, contact, org_id, enabled_tools)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Recording the chosen hotel failed")
             result = ToolResult(False, error=f"{type(exc).__name__}: {exc}", tool_name=tool_name)
@@ -526,9 +621,12 @@ class ToolRegistry:
     async def _record_hotel_choice(
         self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None,
         message: str, language: str, tool_name: str, contact: ContactInfo | None = None, org_id: uuid.UUID = DEMO_ORG_ID,
+        enabled_tools: frozenset[str] | None = None,
     ) -> ToolResult:
         if db is None:
             return ToolResult(False, error="no_database", tool_name=tool_name)
+        if enabled_tools is not None and "create_inquiry" not in enabled_tools:
+            return ToolResult(False, error="tool_disabled:create_inquiry", tool_name=tool_name)
         if contact is not None and contact.missing():  # asked before the price is re-checked: it is checked when recorded
             return _need_contact(contact, tool_name, "hotel", {"kind": "hotel_choice", "chosen": chosen})
         offer, verified, price_changed = dict(chosen), False, None
