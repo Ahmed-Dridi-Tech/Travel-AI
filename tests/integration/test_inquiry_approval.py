@@ -259,3 +259,24 @@ async def test_inquiry_endpoints_require_the_agency_key_when_one_is_set(
     assert inquiry.status == InquiryStatusEnum.PENDING_APPROVAL  # nothing changed
     ok = await client.patch(f"/api/v1/inquiries/{inquiry.id}/approve", json={}, headers={"X-API-Key": "agency-secret"})
     assert ok.status_code == 200
+
+
+# ------------------------------------------------------------------ terminal states cannot be reopened
+@pytest.mark.parametrize("terminal", ["approved", "rejected", "closed", "handled"])
+@pytest.mark.parametrize("target", ["pending", "pending_approval"])
+async def test_terminal_inquiry_cannot_be_reopened(
+    client: httpx.AsyncClient, db_session: AsyncSession, conversation: Conversation, terminal: str, target: str,
+) -> None:
+    inquiry = await make_inquiry(db_session, conversation, status=InquiryStatusEnum(terminal))
+    r = await client.patch(f"/api/v1/inquiries/{inquiry.id}/status", json={"status": target, "notes": "try again"})
+    assert r.status_code == 409
+    assert r.json()["detail"] == "Inquiry is already in a terminal state and cannot be reopened."
+    await db_session.refresh(inquiry)
+    assert inquiry.status == InquiryStatusEnum(terminal) and inquiry.approval_notes is None  # nothing changed
+
+
+async def test_double_approval_through_status_reset_is_blocked(client: httpx.AsyncClient, db_session: AsyncSession, conversation: Conversation) -> None:
+    inquiry = await make_inquiry(db_session, conversation)
+    assert (await client.patch(f"/api/v1/inquiries/{inquiry.id}/approve", json={})).status_code == 200
+    assert (await client.patch(f"/api/v1/inquiries/{inquiry.id}/status", json={"status": "pending_approval"})).status_code == 409
+    assert (await client.patch(f"/api/v1/inquiries/{inquiry.id}/approve", json={})).status_code == 409  # still decided: no second WhatsApp

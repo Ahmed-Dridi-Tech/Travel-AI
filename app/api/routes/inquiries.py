@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/inquiries", tags=["inquiries"], dependencies=[Depends(require_analytics_key)])
 
 AWAITING_DECISION = {InquiryStatusEnum.PENDING_APPROVAL, InquiryStatusEnum.PENDING}  # PENDING: inquiries from before the workflow
+TERMINAL_STATUSES = {
+    InquiryStatusEnum.APPROVED, InquiryStatusEnum.REJECTED, InquiryStatusEnum.CLOSED, InquiryStatusEnum.HANDLED,
+}  # a decided or finished inquiry never goes back to the queue (it would be decided, and the customer told, twice)
+REOPENING_STATUSES = {InquiryStatusEnum.PENDING, InquiryStatusEnum.PENDING_APPROVAL}
 ROUTE_SEPARATOR = " → "
 
 
@@ -134,7 +138,10 @@ async def reject(inquiry_id: uuid.UUID, body: RejectRequest, db: AsyncSession = 
 async def update_status(inquiry_id: uuid.UUID, body: StatusUpdate, db: AsyncSession = Depends(get_db)) -> InquiryOut:
     """Any other transition (for example approved -> handled), or adding notes without deciding."""
     inquiry = await _load_for_update(db, inquiry_id)
-    values: dict[str, object] = {"status": InquiryStatusEnum(body.status)}
+    target = InquiryStatusEnum(body.status)
+    if inquiry.status in TERMINAL_STATUSES and target in REOPENING_STATUSES:
+        raise HTTPException(status_code=409, detail="Inquiry is already in a terminal state and cannot be reopened.")
+    values: dict[str, object] = {"status": target}
     if body.notes is not None:
         values["approval_notes"] = body.notes
     return to_out(await inquiry_repo.update(db, inquiry, **values))
