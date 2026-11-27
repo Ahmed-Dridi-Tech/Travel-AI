@@ -1,7 +1,7 @@
 # Rihla — Project Status
 
-**As of:** 2026-11-27 · **Phase:** 0 (audit) complete → entering **Phase 0.5 (repo hygiene)**, then Phase 1 (auth + multi-tenancy)
-**Branch / HEAD:** `master` @ `7980247` "feat: LiveKit voice agent + TripAdvisor hotel search" (2 commits total) · **working tree:** 25 modified, 7 untracked files (uncommitted work)
+**As of:** 2026-11-27 · **Phase:** 0 (audit) and pre-Phase 1 fixes complete → next: remote + CI, then Phase 1 (auth + multi-tenancy)
+**Branch:** `master` · 10 commits since the first; working tree clean (the audit found 25 modified + 7 untracked files; all are now committed)
 
 ## Tests
 `pytest tests/ -v --tb=short` (Python 3.10.11, pytest 9.2, real local PostgreSQL, rolled-back transactions):
@@ -44,4 +44,4 @@ Python version · own JWT auth vs managed IdP · session-state store · RLS yes/
 `CURRENT_STATE_AUDIT.md` · `TARGET_ARCHITECTURE.md` · `DATABASE_DESIGN.md` · `API_REFERENCE.md` · `TECHNICAL_DECISIONS.md` · `IMPLEMENTATION_ROADMAP.md` (risks + quick wins) · this file.
 
 ## Audit rules followed
-No application code changed, no feature added, no migration run. The only files written are the seven documents above (plus the pytest log in the scratchpad).
+The audit itself (commit `8c15eb4`) changed no code, added no feature and ran no migration. The fixes that followed are separate commits: `.gitignore`, terminal-status guard, inquiry idempotency, `AGENT_INDUSTRY` switch; none adds a migration.
