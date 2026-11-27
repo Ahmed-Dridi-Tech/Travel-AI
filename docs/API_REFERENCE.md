@@ -1,0 +1,96 @@
+# Rihla — API Reference (as found, 2026-11-27)
+
+Base: FastAPI app `app.main:app`, OpenAPI at `/docs`. "Agency key" = header `X-API-Key` matching `ANALYTICS_API_KEY`; **when that variable is empty the check is skipped** (fail-open). All JSON unless noted. Errors use FastAPI's `{"detail": ...}`.
+
+| # | Method + path | Auth |
+|---|---|---|
+| 1 | `POST /api/v1/chat` | none |
+| 2 | `GET /api/v1/chat/{session_id}/history` | none |
+| 3 | `GET /api/v1/analytics` | agency key (fail-open) |
+| 4 | `GET /api/v1/inquiries` | agency key |
+| 5 | `GET /api/v1/inquiries/pending-count` | agency key |
+| 6 | `PATCH /api/v1/inquiries/{id}/approve` | agency key |
+| 7 | `PATCH /api/v1/inquiries/{id}/reject` | agency key |
+| 8 | `PATCH /api/v1/inquiries/{id}/status` | agency key |
+| 9 | `POST /api/v1/voice/transcribe` | none |
+| 10 | `POST /api/v1/voice/synthesize` | none |
+| 11 | `GET /api/v1/voice/token` | none (10 req/min/IP, in memory) |
+| 12 | `GET /api/v1/voice/health` | none |
+| 13 | `GET /health` | none |
+
+---
+
+### 1. POST /api/v1/chat
+Runs one agent turn (NLP → tool → LLM → persistence).
+Request `ChatRequest`: `session_id` string 1–128 (client generated) · `message` string 1–1000, trimmed, not blank.
+Response `ChatResponse`: `session_id`, `message_id`, `response`, `language` (fr|en|ar|tun_ar|tun_lat|unknown→never returned), `is_tunisian`, `intent`, `is_out_of_domain`, `destinations[]`, `processing_time_ms`, `tool_used`, `tool_success`, `llm_tokens_used`, `inquiry_status` (`"pending_approval"` when this turn recorded a flight/hotel request, else null).
+Known issues: no auth or rate limit (token spend, DB growth, inquiry spam); no idempotency — a retried request can record a second inquiry; `session_id` is a bearer secret for the history endpoint; agent context is in process memory (breaks with >1 worker); 422 for blank/over-long message.
+
+### 2. GET /api/v1/chat/{session_id}/history
+Last 20 messages of the session's most recent conversation, oldest first; empty list for an unknown session.
+Response `HistoryResponse`: `session_id`, `messages[]` {`id`, `role`, `content`, `intent`, `confidence`, `created_at`}.
+Known issues: **unauthenticated read of any conversation if the id is known/guessable**; `session_id` has no pattern validation here (the voice token endpoint does validate `^[A-Za-z0-9_-]{1,128}$`).
+
+### 3. GET /api/v1/analytics?days=7
+Query: `days` 1–90 (default 7).
+Response `AnalyticsResponse`: `period_days`, `generated_at`, `pending_approvals` (all time), `summary` {`total_conversations`, `total_messages`, `automation_rate`, `avg_messages_per_conversation`}, `conversations_by_day[]` {date (Tunisia local), count}, `language_distribution[]`, `intent_distribution[]`, `recent_inquiries[]` {id, inquiry_type, destination, raw_message (≤80 chars), created_at, status}, `recent_conversations[]` {session_id (first 8 chars), language, message_count, first_message (≤50), created_at}.
+Known issues: fail-open key; hard-coded UTC+1; "automation rate" = share of conversations without an inquiry (not a resolution metric); several aggregate queries per call, no caching; no org scoping.
+
+### 4. GET /api/v1/inquiries?status=&limit=20
+Query: `status` (pending|handled|closed|pending_approval|approved|rejected, optional), `limit` 1–100.
+Response `list[InquiryOut]`: `id`, `inquiry_type`, `status`, `destination`, `origin` (split from `"A → B"` for flights), `departure_date`, `return_date`, `travelers`, `budget`, `language`, `raw_message`, `customer_phone`, `customer_name`, `callback_time`, `agent_summary`, `agent_recommendation`, `approved_by`, `approved_at`, `approval_notes`, `created_at`.
+Known issues: no pagination beyond `limit` (no offset/cursor); contains customer PII (name, phone) behind a shared key.
+
+### 5. GET /api/v1/inquiries/pending-count
+Response `{ "pending_approvals": int }` (counts `pending_approval` only; legacy `pending` rows are not counted though they are decidable).
+
+### 6. PATCH /api/v1/inquiries/{id}/approve
+Request `ApproveRequest`: `notes` ≤1000, `approved_by` ≤128 (free text), `customer_phone` ≤40 (validated/normalised to E.164, replaces the stored number).
+Response `ApproveResponse` = `InquiryOut` + `whatsapp`: `sent | failed | no_phone | not_configured`.
+Behaviour: row-locked (`SELECT … FOR UPDATE`), 404 unknown id, **409 if already decided** (only `pending_approval`/`pending` can be decided); commits the approval first, then sends WhatsApp (never raises).
+Known issues: `approved_by` is not an identity; WhatsApp send is inline (a slow Twilio call holds the request up to 10 s) and unrecoverable on failure — no retry/outbox; can be re-armed via `/status` (see 8).
+
+### 7. PATCH /api/v1/inquiries/{id}/reject
+Request `RejectRequest`: `notes`, `approved_by`. Response `InquiryOut`. 404 / 409 as above.
+Known issues: **the customer is never told** (no WhatsApp or any notification on rejection).
+
+### 8. PATCH /api/v1/inquiries/{id}/status
+Request `StatusUpdate`: `status` ∈ {pending, pending_approval, handled, closed}, `notes` ≤1000. Response `InquiryOut`.
+Known issues: **no transition rules** — an approved/rejected inquiry can be reset to `pending_approval` and decided again (double WhatsApp); no `approved_by` recorded for who changed status; no audit trail.
+
+### 9. POST /api/v1/voice/transcribe (multipart `file`)
+Audio ≤10 MB (413), empty → 422, suffix whitelist `.wav .mp3 .webm .ogg .m4a` (else treated as wav); stored under `data/temp` with a random name and deleted in `finally`.
+Response `{text, whisper_language}`. 503 if Whisper/ffmpeg missing, 422 if it cannot transcribe.
+Known issues: open; CPU-bound (runs in a threadpool, one shared model); not installed on the lean Railway image.
+
+### 10. POST /api/v1/voice/synthesize
+Request `{text (≤500, not blank), language = "fr"}` → `audio/mpeg` bytes. 502 when gTTS fails.
+Known issues: open proxy to Google TTS from our IP; gTTS unsuitable for commercial use.
+
+### 11. GET /api/v1/voice/token?session_id=
+`session_id` must match `^[A-Za-z0-9_-]{1,128}$`. Response `VoiceTokenResponse`: `token` (JWT), `url` (wss), `room` (= session_id), `identity` (`web-<12 hex>`), `expires_in` (≥60 s, default 600).
+Grants: join that room only, publish microphone only, subscribe, no data. 503 when LiveKit is not configured (the web app then falls back to Web Speech), 429 when over 10 tokens/min/client IP.
+Known issues: any caller can mint a token for any room id; limiter is per-process and keyed on `request.client.host` (shared IP behind a proxy); each token can start a billable agent job.
+
+### 12. GET /api/v1/voice/health
+`{ "whisper": "ready|downloading|unavailable|ffmpeg_missing", "tts": "ready|unavailable" }` without loading models.
+
+### 13. GET /health
+Always 200. `{status: "ok"|"degraded", db: "connected"|"unreachable", app, version, env}`. Because it never fails, a Railway health check cannot detect a dead database.
+
+---
+
+## Next.js proxy routes (`web/app/api/*`)
+Browser → Next (checks header `x-dashboard-password` with `timingSafeEqual`, fails closed when `DASHBOARD_PASSWORD` unset) → FastAPI with `X-API-Key`. A 401 from FastAPI is rewritten to 502 (server key problem, not the user's).
+
+| Route | Forwards to |
+|---|---|
+| `GET /api/analytics?days=` | `GET /api/v1/analytics` |
+| `GET /api/inquiries?status=&limit=` | `GET /api/v1/inquiries` |
+| `GET /api/inquiries/pending-count` | `GET /api/v1/inquiries/pending-count` |
+| `PATCH /api/inquiries/{uuid}/{approve\|reject\|status}` | matching PATCH (uuid and action whitelisted) |
+
+## Cross-cutting issues
+- No API versioning policy beyond the `/api/v1` prefix; chat is mounted by its own router prefix, the others via `include_router(prefix="/api/v1")`.
+- No request-id / correlation id, no structured error codes, no pagination envelope, no rate limiting except the voice token.
+- CORS wildcard methods/headers; the Vercel regex accepts every `*.vercel.app`.
