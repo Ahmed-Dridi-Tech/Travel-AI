@@ -20,7 +20,12 @@ from app.database.models.knowledge_document import KnowledgeDocument
 from app.database.models.membership import Membership
 from app.database.models.message import Message
 from app.database.models.organization import Organization
+from app.database.models.outbox_event import OutboxEvent
 from app.database.models.user import User
+from app.database.models.workflow_approval import WorkflowApproval
+from app.database.models.workflow_definition import WorkflowDefinition
+from app.database.models.workflow_execution import WorkflowExecution
+from app.database.models.workflow_step import WorkflowStep
 
 __all__ = [
     "Agent",
@@ -40,6 +45,11 @@ __all__ = [
     "Membership",
     "Message",
     "Organization",
+    "OutboxEvent",
     "RoleEnum",
     "User",
+    "WorkflowApproval",
+    "WorkflowDefinition",
+    "WorkflowExecution",
+    "WorkflowStep",
 ]

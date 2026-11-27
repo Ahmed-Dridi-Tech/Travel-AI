@@ -21,7 +21,7 @@ def _col_default(model: type, column: str, ctx: object = None) -> object:
     return getattr(model, "__table__").c[column].default.arg(ctx)
 
 
-def test_all_tables_registered() -> None:  # five original tables + five Phase 1 tables + five Phase 2 tables
+def test_all_tables_registered() -> None:  # five original tables + five Phase 1 tables + five Phase 2 tables + five Phase 3 tables
     assert set(Base.metadata.tables) == {
         "conversations",
         "messages",
@@ -38,6 +38,11 @@ def test_all_tables_registered() -> None:  # five original tables + five Phase 1
         "knowledge_bases",
         "knowledge_documents",
         "knowledge_chunks",
+        "workflow_definitions",
+        "workflow_executions",
+        "workflow_steps",
+        "workflow_approvals",
+        "outbox_events",
     }
 
 

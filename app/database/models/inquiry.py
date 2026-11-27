@@ -57,4 +57,9 @@ class Inquiry(OrgOwnedMixin, UUIDMixin, TimestampMixin, Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     approval_notes: Mapped[str | None] = mapped_column(Text, default=None)
 
+    # the workflow run that handles this inquiry (None: the inquiry predates workflows, or its organization has none)
+    workflow_execution_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("workflow_executions.id", ondelete="SET NULL", use_alter=True), index=True, default=None
+    )
+
     conversation: Mapped["Conversation"] = relationship(back_populates="inquiries")
