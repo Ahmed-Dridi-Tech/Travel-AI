@@ -44,6 +44,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const pending = usePendingCount();
   const isActive = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
+  if (pathname.startsWith("/auth")) return <>{children}</>; // sign-in and sign-up: no navigation around them
 
   return (
     <div className="flex h-dvh flex-col md:flex-row">

@@ -1,37 +1,32 @@
-import { timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 
-// Server-side only. The dashboard password and the API key never reach the browser bundle:
-// the browser talks to these routes, these routes talk to FastAPI with the key.
-const API_URL = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+import { ACCESS_COOKIE, API_URL, ORG_COOKIE } from "@/lib/session-cookies";
 
-function passwordMatches(given: string, expected: string): boolean {
-  const a = Buffer.from(given);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
+// Server-side only. The browser holds no token it can read: the session is in httpOnly cookies, and these routes turn it into
+// the `Authorization` header FastAPI expects. middleware.ts has already renewed an expired access token.
 
-/** A 401 response when the dashboard password is missing or wrong (also when none is configured: fails closed). */
-export function unauthorized(request: NextRequest): NextResponse | null {
-  const expected = process.env.DASHBOARD_PASSWORD ?? "";
-  const given = request.headers.get("x-dashboard-password") ?? "";
-  if (!expected || !passwordMatches(given, expected)) {
-    return NextResponse.json({ detail: "Unauthorized" }, { status: 401 });
-  }
-  return null;
-}
-
-/** Calls the FastAPI agency endpoints with the server-side key and relays the status and JSON body. */
-export async function forward(path: string, init: { method?: string; body?: unknown } = {}): Promise<NextResponse> {
+/** Calls the FastAPI agency endpoints as the signed-in user and relays the status and JSON body. */
+export async function forward(
+  request: NextRequest,
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<NextResponse> {
+  const token = request.cookies.get(ACCESS_COOKIE)?.value;
+  if (!token) return NextResponse.json({ detail: "Not authenticated" }, { status: 401 });
+  const organization = request.cookies.get(ORG_COOKIE)?.value;
   try {
     const res = await fetch(`${API_URL}${path}`, {
       method: init.method ?? "GET",
-      headers: { "X-API-Key": process.env.ANALYTICS_API_KEY ?? "", "Content-Type": "application/json" },
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        ...(organization ? { "X-Org-Id": organization } : {}),
+      },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       cache: "no-store",
     });
     const payload = await res.json().catch(() => ({ detail: "Invalid response" }));
-    return NextResponse.json(payload, { status: res.status === 401 ? 502 : res.status }); // a bad server key is our fault, not the user's
+    return NextResponse.json(payload, { status: res.status });
   } catch {
     return NextResponse.json({ detail: "API unreachable" }, { status: 502 });
   }

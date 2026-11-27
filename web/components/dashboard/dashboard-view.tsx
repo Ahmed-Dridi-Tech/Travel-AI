@@ -1,21 +1,21 @@
 "use client";
 
-import { Lock, LogOut, MessageSquare, MessagesSquare, RefreshCw, Sparkles, Zap } from "lucide-react";
+import { LogOut, MessageSquare, MessagesSquare, RefreshCw, Sparkles, Zap } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ApiError, rihlaApi, type Analytics } from "@/lib/api";
 import { INQUIRY_STATUS_LABELS, INQUIRY_TYPE_LABELS, formatDateTime, formatTime, languageLabel } from "@/lib/labels";
 import { PendingApprovals } from "@/components/dashboard/pending-approvals";
-import { notifyPendingChanged } from "@/lib/pending-events";
+import { logout } from "@/lib/auth-client";
+import type { SessionOrganization } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 
-const PASSWORD_KEY = "rihla_dashboard_pw";
 const REFRESH_MS = 30_000;
 const COLORS = ["#E63946", "#6366f1", "#f59e0b", "#14b8a6", "#64748b"];
 
@@ -27,54 +27,6 @@ const STATUS_STYLES: Record<string, string> = {
   handled: "border-emerald-200 bg-emerald-100 text-emerald-800 hover:bg-emerald-100",
   closed: "border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-100",
 };
-
-function readStoredPassword(): string {
-  try {
-    return localStorage.getItem(PASSWORD_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function LoginForm({ onSubmit, error, busy }: { onSubmit: (pw: string) => void; error: string | null; busy: boolean }) {
-  const [value, setValue] = useState("");
-  return (
-    <div className="flex h-full items-center justify-center px-4">
-      <Card className="w-full max-w-sm shadow-md">
-        <CardHeader className="items-center text-center">
-          <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <Lock className="h-5 w-5" />
-          </div>
-          <CardTitle className="text-lg">Accès tableau de bord</CardTitle>
-          <p className="text-sm text-muted-foreground">Espace réservé à l&apos;agence.</p>
-        </CardHeader>
-        <CardContent>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (value) onSubmit(value);
-            }}
-            className="flex flex-col gap-3"
-          >
-            <Input
-              type="password"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              placeholder="Mot de passe"
-              autoComplete="current-password"
-              aria-label="Mot de passe"
-              autoFocus
-            />
-            {error && <p className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" disabled={!value || busy}>
-              {busy ? "Vérification..." : "Se connecter"}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
 
 function Kpi({ label, value, icon: Icon }: { label: string; value: string; icon: typeof Zap }) {
   return (
@@ -96,11 +48,37 @@ function Empty({ children }: { children: React.ReactNode }) {
   return <p className="py-8 text-center text-sm text-muted-foreground">{children}</p>;
 }
 
-function Dashboard({ data, password, onRefresh, onLogout, refreshing, updatedAt }: {
+function OrganizationSwitcher({ organizations, active }: { organizations: SessionOrganization[]; active: SessionOrganization }) {
+  const router = useRouter();
+  if (organizations.length < 2) return null;
+  const change = async (orgId: string) => {
+    const res = await fetch("/api/auth/org", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ org_id: orgId }) });
+    if (res.ok) router.refresh();
+  };
+  return (
+    <select
+      aria-label="Organisation"
+      value={active.id}
+      onChange={(e) => change(e.target.value)}
+      className="h-9 rounded-md border bg-background px-2 text-sm"
+    >
+      {organizations.map((o) => (
+        <option key={o.id} value={o.id}>
+          {o.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function Dashboard({ data, organization, organizations, userName, onRefresh, onLogout, onUnauthorized, refreshing, updatedAt }: {
   data: Analytics;
-  password: string;
+  organization: SessionOrganization;
+  organizations: SessionOrganization[];
+  userName: string;
   onRefresh: () => void;
   onLogout: () => void;
+  onUnauthorized: () => void;
   refreshing: boolean;
   updatedAt: Date | null;
 }) {
@@ -114,11 +92,15 @@ function Dashboard({ data, password, onRefresh, onLogout, refreshing, updatedAt 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">📊 Tableau de bord</h1>
+            <p className="text-sm font-medium" data-testid="dashboard-org">
+              {organization.name} <span className="font-normal text-muted-foreground">· {userName}</span>
+            </p>
             <p className="text-sm text-muted-foreground">
               {data.period_days} derniers jours{updatedAt ? ` · mis à jour à ${formatTime(updatedAt)}` : ""} · actualisation automatique toutes les 30 s
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex items-center gap-2">
+            <OrganizationSwitcher organizations={organizations} active={organization} />
             <Button variant="outline" size="sm" onClick={onRefresh} disabled={refreshing} className="gap-1.5">
               <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
               Actualiser
@@ -130,7 +112,7 @@ function Dashboard({ data, password, onRefresh, onLogout, refreshing, updatedAt 
           </div>
         </div>
 
-        <PendingApprovals password={password} onUnauthorized={onLogout} />
+        <PendingApprovals onUnauthorized={onUnauthorized} />
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Kpi label="Conversations" value={String(summary.total_conversations)} icon={MessagesSquare} />
@@ -254,81 +236,74 @@ function Dashboard({ data, password, onRefresh, onLogout, refreshing, updatedAt 
   );
 }
 
-export function DashboardView() {
-  const [password, setPassword] = useState<string | null>(null); // null until localStorage was read
+interface DashboardViewProps {
+  organization: SessionOrganization;
+  organizations: SessionOrganization[];
+  userName: string;
+}
+
+/** The dashboard of the signed-in user's organization. app/dashboard/page.tsx redirects to the sign-in page when there is no session. */
+export function DashboardView({ organization, organizations, userName }: DashboardViewProps) {
   const [data, setData] = useState<Analytics | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
-  const load = useCallback(async (pw: string, remember = false) => {
+  const signIn = useCallback(() => {
+    window.location.href = "/auth/login?next=/dashboard"; // the session expired or was revoked
+  }, []);
+
+  const load = useCallback(async () => {
     setBusy(true);
     try {
-      const analytics = await rihlaApi.getAnalytics(pw, 7);
-      setData(analytics);
+      setData(await rihlaApi.getAnalytics(7));
       setUpdatedAt(new Date());
       setError(null);
-      setPassword(pw);
-      if (remember) {
-        try {
-          localStorage.setItem(PASSWORD_KEY, pw);
-          notifyPendingChanged(); // the nav badge can start counting
-        } catch {
-          /* storage blocked: the session just will not be remembered */
-        }
-      }
     } catch (err) {
-      if (err instanceof ApiError && err.kind === "unauthorized") {
-        try {
-          localStorage.removeItem(PASSWORD_KEY);
-        } catch {
-          /* ignore */
-        }
-        setData(null);
-        setPassword("");
-        setError("Mot de passe incorrect.");
-      } else {
-        setError("Impossible de charger les données. Vérifiez que l'API est démarrée.");
-        setPassword((current) => current ?? pw);
-      }
+      if (err instanceof ApiError && err.kind === "unauthorized") return signIn();
+      if (err instanceof ApiError && err.status === 403) setError("Votre rôle ne permet pas de consulter ce tableau de bord.");
+      else setError("Impossible de charger les données. Vérifiez que l'API est démarrée.");
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [signIn]);
 
   useEffect(() => {
-    const stored = readStoredPassword();
-    if (stored) load(stored);
-    else setPassword("");
-  }, [load]);
+    load();
+  }, [load, organization.id]);
 
   useEffect(() => {
-    if (!data || !password) return;
-    const timer = setInterval(() => load(password), REFRESH_MS);
+    if (!data) return;
+    const timer = setInterval(load, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [data, password, load]);
+  }, [data, load]);
 
-  const logout = () => {
-    try {
-      localStorage.removeItem(PASSWORD_KEY);
-      notifyPendingChanged(); // the badge goes back to zero
-    } catch {
-      /* ignore */
-    }
-    setData(null);
-    setPassword("");
-    setError(null);
-  };
-
-  if (password === null) return null; // reading localStorage
   if (!data) {
-    if (password && !error) return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Chargement...</div>;
-    return <LoginForm onSubmit={(pw) => load(pw, true)} error={error} busy={busy} />;
+    if (!error) return <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Chargement...</div>;
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 px-4 text-center">
+        <p className="text-sm text-destructive">{error}</p>
+        <div className="flex gap-2">
+          <Button variant="outline" size="sm" onClick={load} disabled={busy}>Réessayer</Button>
+          <Button variant="ghost" size="sm" onClick={logout}>Déconnexion</Button>
+        </div>
+      </div>
+    );
   }
   return (
     <>
       {error && <div className="bg-red-50 px-4 py-2 text-center text-sm text-red-800">{error}</div>}
-      <Dashboard data={data} password={password} onRefresh={() => load(password)} onLogout={logout} refreshing={busy} updatedAt={updatedAt} />
+      <Dashboard
+        data={data}
+        organization={organization}
+        organizations={organizations}
+        userName={userName}
+        onRefresh={load}
+        onLogout={logout}
+        onUnauthorized={signIn}
+        refreshing={busy}
+        updatedAt={updatedAt}
+      />
     </>
   );
 }

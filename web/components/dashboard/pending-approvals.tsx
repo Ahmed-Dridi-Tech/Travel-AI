@@ -22,7 +22,6 @@ import { notifyPendingChanged } from "@/lib/pending-events";
 import { cn } from "@/lib/utils";
 
 const REFRESH_MS = 15_000;
-const AGENT_NAME_KEY = "rihla_agent_name";
 const NOTES_MAX = 1000;
 
 type Mode = "approve" | "reject" | "notes";
@@ -50,14 +49,6 @@ const COPY: Record<Mode, { title: string; hint: string; confirm: string; require
     label: "Notes",
   },
 };
-
-function readAgentName(): string {
-  try {
-    return localStorage.getItem(AGENT_NAME_KEY) ?? "";
-  } catch {
-    return "";
-  }
-}
 
 function describe(q: Inquiry): string {
   const type = INQUIRY_TYPE_LABELS[q.inquiry_type] ?? q.inquiry_type;
@@ -98,16 +89,14 @@ function Toast({ message }: { message: { text: string; tone: "ok" | "error" } | 
 }
 
 interface Props {
-  password: string;
   onUnauthorized: () => void;
 }
 
 /** Inquiries the agent collected, waiting for a human decision. Hidden when there are none. */
-export function PendingApprovals({ password, onUnauthorized }: Props) {
+export function PendingApprovals({ onUnauthorized }: Props) {
   const [items, setItems] = useState<Inquiry[]>([]);
   const [dialog, setDialog] = useState<{ mode: Mode; inquiry: Inquiry } | null>(null);
   const [notes, setNotes] = useState("");
-  const [by, setBy] = useState("");
   const [phone, setPhone] = useState("");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "error" } | null>(null);
@@ -121,12 +110,12 @@ export function PendingApprovals({ password, onUnauthorized }: Props) {
 
   const refresh = useCallback(async () => {
     try {
-      setItems(await rihlaApi.listPendingApprovals(password));
+      setItems(await rihlaApi.listPendingApprovals());
     } catch (err) {
       if (err instanceof ApiError && err.kind === "unauthorized") onUnauthorized();
       // other failures: keep what is on screen, the next tick retries
     }
-  }, [password, onUnauthorized]);
+  }, [onUnauthorized]);
 
   useEffect(() => {
     refresh();
@@ -139,7 +128,6 @@ export function PendingApprovals({ password, onUnauthorized }: Props) {
   const open = (mode: Mode, inquiry: Inquiry) => {
     setDialog({ mode, inquiry });
     setNotes(mode === "notes" ? (inquiry.approval_notes ?? "") : "");
-    setBy(readAgentName());
     setPhone(inquiry.customer_phone ?? ""); // pre-filled when the customer gave a number in the chat
   };
 
@@ -149,21 +137,15 @@ export function PendingApprovals({ password, onUnauthorized }: Props) {
     setBusy(true);
     try {
       if (mode === "notes") {
-        const updated = await rihlaApi.addInquiryNotes(password, inquiry.id, notes.trim());
+        const updated = await rihlaApi.addInquiryNotes(inquiry.id, notes.trim());
         setItems((prev) => prev.map((i) => (i.id === updated.id ? updated : i)));
         say("Notes enregistrées");
       } else {
-        const name = by.trim();
-        try {
-          localStorage.setItem(AGENT_NAME_KEY, name);
-        } catch {
-          /* the name just will not be remembered */
-        }
         if (mode === "approve") {
-          const result = await rihlaApi.decideInquiry(password, inquiry.id, "approve", notes.trim(), name, phone);
+          const result = await rihlaApi.decideInquiry(inquiry.id, "approve", notes.trim(), phone);
           say(approvedMessage(result.whatsapp), result.whatsapp === "failed" ? "error" : "ok");
         } else {
-          await rihlaApi.decideInquiry(password, inquiry.id, "reject", notes.trim(), name);
+          await rihlaApi.decideInquiry(inquiry.id, "reject", notes.trim());
           say("Demande rejetée");
         }
         setItems((prev) => prev.filter((i) => i.id !== inquiry.id)); // the card disappears
@@ -265,12 +247,6 @@ export function PendingApprovals({ password, onUnauthorized }: Props) {
                 </DialogDescription>
               </DialogHeader>
               <div className="space-y-3">
-                {dialog.mode !== "notes" && (
-                  <div className="space-y-1.5">
-                    <label htmlFor="agent-name" className="text-sm font-medium">Votre nom</label>
-                    <Input id="agent-name" value={by} onChange={(e) => setBy(e.target.value)} maxLength={128} placeholder="ex. Sarra" />
-                  </div>
-                )}
                 {dialog.mode === "approve" && (
                   <div className="space-y-1.5">
                     <label htmlFor="customer-phone" className="text-sm font-medium">

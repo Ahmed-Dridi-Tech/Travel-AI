@@ -101,7 +101,7 @@ export interface Analytics {
   }[];
 }
 
-/** kind: 'network' (API unreachable), 'timeout', 'unauthorized' (wrong dashboard password), 'conflict' (already decided) or 'http'. */
+/** kind: 'network' (API unreachable), 'timeout', 'unauthorized' (not signed in or the session expired), 'conflict' (already decided) or 'http'. */
 export class ApiError extends Error {
   constructor(
     public kind: "network" | "timeout" | "unauthorized" | "conflict" | "http",
@@ -142,34 +142,32 @@ export const rihlaApi = {
       `${API_URL}/api/v1/chat/${encodeURIComponent(sessionId)}/history`,
     ),
 
-  /** Goes through this app's own /api/analytics route: the password and the analytics key stay on the server. */
-  getAnalytics: (password: string, days = 7) =>
-    request<Analytics>(`/api/analytics?days=${days}`, { headers: { "x-dashboard-password": password } }),
+  /** The dashboard routes below go through this app's own /api/* routes: the session cookie (httpOnly) is sent by the
+   *  browser and turned into a Bearer token on the server. A 401 means "sign in again". */
+  getAnalytics: (days = 7) => request<Analytics>(`/api/analytics?days=${days}`),
 
-  /** Inquiries waiting for a human decision, newest first (dashboard proxy: password in, API key stays server-side). */
-  listPendingApprovals: (password: string, limit = 20) =>
-    request<Inquiry[]>(`/api/inquiries?status=pending_approval&limit=${limit}`, { headers: { "x-dashboard-password": password } }),
+  /** Inquiries waiting for a human decision, newest first. */
+  listPendingApprovals: (limit = 20) => request<Inquiry[]>(`/api/inquiries?status=pending_approval&limit=${limit}`),
 
-  pendingCount: (password: string) =>
-    request<{ pending_approvals: number }>("/api/inquiries/pending-count", { headers: { "x-dashboard-password": password } }),
+  pendingCount: () => request<{ pending_approvals: number }>("/api/inquiries/pending-count"),
 
-  /** `phone` (approve only): the customer's WhatsApp number, completed or corrected by the agent. */
-  decideInquiry: <A extends "approve" | "reject">(password: string, id: string, action: A, notes: string, by: string, phone = "") =>
+  /** `phone` (approve only): the customer's WhatsApp number, completed or corrected by the agent.
+   *  Who decided is the signed-in user: the server records it, there is nothing to send. */
+  decideInquiry: <A extends "approve" | "reject">(id: string, action: A, notes: string, phone = "") =>
     request<A extends "approve" ? ApproveResult : Inquiry>(`/api/inquiries/${id}/${action}`, {
       method: "PATCH",
-      headers: { "x-dashboard-password": password, "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         notes: notes || null,
-        approved_by: by || null,
         ...(action === "approve" ? { customer_phone: phone.trim() || null } : {}),
       }),
     }),
 
   /** Adds notes without deciding (the status stays pending_approval). */
-  addInquiryNotes: (password: string, id: string, notes: string) =>
+  addInquiryNotes: (id: string, notes: string) =>
     request<Inquiry>(`/api/inquiries/${id}/status`, {
       method: "PATCH",
-      headers: { "x-dashboard-password": password, "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: "pending_approval", notes }),
     }),
 
