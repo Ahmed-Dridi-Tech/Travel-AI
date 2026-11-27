@@ -3,6 +3,7 @@
 import logging
 import re
 import time
+import uuid
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import Any
@@ -25,6 +26,7 @@ from app.agent.prompts import (
 )
 from app.agent.tool_registry import ToolRegistry, ToolResult
 from app.core.config import get_settings
+from app.core.constants import DEMO_ORG_ID
 from app.database.models import RoleEnum
 from app.database.repositories import conversation_repo, message_repo
 from app.integrations.llm.base import BaseLLMProvider, LLMMessage
@@ -86,14 +88,18 @@ class AgentOrchestrator:
         self.contexts = contexts or ContextStore()
         self.require_contact = get_settings().require_contact_details if require_contact is None else require_contact
 
-    async def process(self, user_message: str, session_id: str, db: AsyncSession, industry: str | None = None) -> AgentResponse:
+    async def process(
+        self, user_message: str, session_id: str, db: AsyncSession, industry: str | None = None, org_id: uuid.UUID = DEMO_ORG_ID,
+    ) -> AgentResponse:
         """Handle one user message end to end. LLM or tool failures never propagate.
-        `industry`: demo persona for this request (see prompts.INDUSTRIES); None = the AGENT_INDUSTRY setting."""
+        `industry`: demo persona for this request (see prompts.INDUSTRIES); None = the AGENT_INDUSTRY setting.
+        `org_id`: the organization the conversation belongs to; its conversations, inquiries and session context are
+        looked up and created under it only."""
         started = time.perf_counter()
         settings = get_settings()
         nlp: NLPResult = await run_in_threadpool(self.nlp.analyze, user_message)
 
-        ctx = self.contexts.get(session_id)
+        ctx = self.contexts.get(session_id, org_id)
         ctx.update_from_nlp(nlp)
         contact_turn = False
         if self.require_contact:  # name / phone / callback time: read explicit statements always, bare answers when asked
@@ -134,11 +140,11 @@ class AgentOrchestrator:
 
         # Conversation + history (loaded before saving, so the current turn is not duplicated).
         history: list[LLMMessage] = []
-        conversation = await conversation_repo.get_by_session_id(db, session_id)
+        conversation = await conversation_repo.get_by_session_id(db, session_id, org_id=org_id)
         language = self._resolve_language(nlp, ctx.language, ctx.turn_count, conversation)
         group = message_group(language)
         if conversation is None:
-            conversation = await conversation_repo.create_with_first_message(db, session_id, language, user_message)
+            conversation = await conversation_repo.create_with_first_message(db, session_id, language, user_message, org_id=org_id)
             await message_repo.update(db, conversation.messages[0], intent=nlp.intent, confidence=nlp.intent_confidence)
         else:
             recent = await message_repo.get_by_conversation(db, conversation.id, limit=HISTORY_MESSAGES)
@@ -159,10 +165,10 @@ class AgentOrchestrator:
         else:
             contact = self._contact_for(ctx, entities) if self.require_contact else None
             if contact_turn and ctx.pending_contact is not None:
-                tool_result = await self._resume_pending(ctx.pending_contact, entities, contact, str(conversation.id), db, language)  # type: ignore[arg-type]
+                tool_result = await self._resume_pending(ctx.pending_contact, entities, contact, str(conversation.id), db, language, org_id)  # type: ignore[arg-type]
             elif chosen:
                 tool_result = await self.tool_registry.confirm_hotel_choice(
-                    chosen, entities, str(conversation.id), db, user_message, language, contact
+                    chosen, entities, str(conversation.id), db, user_message, language, contact, org_id=org_id
                 )
                 if tool_result.success:
                     ctx.finish_hotel_booking()
@@ -170,7 +176,7 @@ class AgentOrchestrator:
                     ctx.hotel_offers = []  # expired or failed: the customer has to see fresh offers
             else:
                 tool_result = await self.tool_registry.execute(
-                    nlp.intent, entities, str(conversation.id), db, message=user_message, language=language, contact=contact
+                    nlp.intent, entities, str(conversation.id), db, message=user_message, language=language, contact=contact, org_id=org_id
                 )
                 if tool_result.state.get("hotel_offers"):
                     ctx.show_hotel_offers(tool_result.state["hotel_offers"])
@@ -220,6 +226,7 @@ class AgentOrchestrator:
 
     async def _resume_pending(
         self, pending: PendingContact, entities: Any, contact: ContactInfo | None, conversation_id: str, db: AsyncSession, language: str,
+        org_id: uuid.UUID = DEMO_ORG_ID,
     ) -> ToolResult:
         """The customer answered a contact question: ask the next one, or record the request now that it is complete."""
         tool_name = "submit_flight_inquiry" if pending.intent == "flight_inquiry" else "submit_hotel_inquiry"
@@ -228,9 +235,10 @@ class AgentOrchestrator:
             missing = contact.missing()
             return ToolResult(True, {"inquiry_type": kind, "status": "need_contact", "missing_field": missing[0], "missing_fields": missing}, tool_name=tool_name)
         if pending.kind == "hotel_choice" and pending.chosen is not None:
-            return await self.tool_registry.confirm_hotel_choice(pending.chosen, entities, conversation_id, db, pending.message, language, contact)
+            return await self.tool_registry.confirm_hotel_choice(pending.chosen, entities, conversation_id, db, pending.message, language, contact, org_id=org_id)
         return await self.tool_registry.execute(
             pending.intent, entities, conversation_id, db, message=pending.message, language=language, contact=contact, resume=pending.extras,
+            org_id=org_id,
         )
 
     @staticmethod

@@ -23,10 +23,10 @@ class FakeDestinations:
     def __init__(self, items: list[SimpleNamespace]) -> None:
         self.items = {d.slug: d for d in items}
 
-    async def get_by_slug(self, db: Any, slug: str) -> SimpleNamespace | None:
+    async def get_by_slug(self, db: Any, slug: str, org_id: Any = None) -> SimpleNamespace | None:
         return self.items.get(slug)
 
-    async def get_all_active(self, db: Any) -> list[SimpleNamespace]:
+    async def get_all_active(self, db: Any, org_id: Any = None) -> list[SimpleNamespace]:
         return [d for d in self.items.values() if d.active]
 
 

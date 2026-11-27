@@ -1,10 +1,12 @@
 """Agency analytics: aggregate queries over conversations, messages and inquiries."""
 
+import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import Date, cast, distinct, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.constants import DEMO_ORG_ID
 from app.database.models import Conversation, Inquiry, InquiryStatusEnum, Message, RoleEnum
 from app.schemas.analytics import (
     AnalyticsResponse,
@@ -31,23 +33,30 @@ def _truncate(text: str, limit: int) -> str:
 class AnalyticsService:
     """Read-only reporting queries. `now` is injectable so tests can use an isolated time window."""
 
-    async def get_analytics(self, db: AsyncSession, days: int = 7, now: datetime | None = None) -> AnalyticsResponse:
-        """Build the full dashboard payload for the last `days` days."""
+    async def get_analytics(
+        self, db: AsyncSession, days: int = 7, now: datetime | None = None, org_id: uuid.UUID = DEMO_ORG_ID
+    ) -> AnalyticsResponse:
+        """Build the full dashboard payload for the last `days` days, for one organization only."""
         now = now or datetime.now(timezone.utc)
         since = now - timedelta(days=days)
 
         total_conversations = await self._scalar(
-            db, select(func.count()).select_from(Conversation).where(Conversation.created_at >= since)
+            db, select(func.count()).select_from(Conversation).where(Conversation.org_id == org_id, Conversation.created_at >= since)
         )
         total_messages = await self._scalar(
-            db, select(func.count()).select_from(Message).where(Message.created_at >= since)
+            db,
+            select(func.count()).select_from(Message).join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Conversation.org_id == org_id, Message.created_at >= since),
         )
         active_conversations = await self._scalar(
-            db, select(func.count(distinct(Message.conversation_id))).where(Message.created_at >= since)
+            db,
+            select(func.count(distinct(Message.conversation_id))).join(Conversation, Conversation.id == Message.conversation_id)
+            .where(Conversation.org_id == org_id, Message.created_at >= since),
         )
         with_inquiry = await self._scalar(
             db,
             select(func.count()).select_from(Conversation).where(
+                Conversation.org_id == org_id,
                 Conversation.created_at >= since,
                 exists().where(Inquiry.conversation_id == Conversation.id),
             ),
@@ -59,7 +68,8 @@ class AnalyticsService:
             period_days=days,
             generated_at=now,
             pending_approvals=await self._scalar(
-                db, select(func.count()).select_from(Inquiry).where(Inquiry.status == InquiryStatusEnum.PENDING_APPROVAL)
+                db,
+                select(func.count()).select_from(Inquiry).where(Inquiry.org_id == org_id, Inquiry.status == InquiryStatusEnum.PENDING_APPROVAL),
             ),
             summary=Summary(
                 total_conversations=total_conversations,
@@ -67,11 +77,11 @@ class AnalyticsService:
                 automation_rate=round(automation, 2),
                 avg_messages_per_conversation=round(average, 1),
             ),
-            conversations_by_day=await self._by_day(db, since, now, days),
-            language_distribution=await self._languages(db, since),
-            intent_distribution=await self._intents(db, since),
-            recent_inquiries=await self._recent_inquiries(db),
-            recent_conversations=await self._recent_conversations(db),
+            conversations_by_day=await self._by_day(db, since, now, days, org_id),
+            language_distribution=await self._languages(db, since, org_id),
+            intent_distribution=await self._intents(db, since, org_id),
+            recent_inquiries=await self._recent_inquiries(db, org_id),
+            recent_conversations=await self._recent_conversations(db, org_id),
         )
 
     @staticmethod
@@ -79,11 +89,11 @@ class AnalyticsService:
         return int((await db.execute(stmt)).scalar_one() or 0)
 
     @staticmethod
-    async def _by_day(db: AsyncSession, since: datetime, now: datetime, days: int) -> list[DayCount]:
+    async def _by_day(db: AsyncSession, since: datetime, now: datetime, days: int, org_id: uuid.UUID) -> list[DayCount]:
         local_day = cast(func.date_trunc("day", func.timezone(TUNISIA_TZ_NAME, Conversation.created_at)), Date)
         rows = (
             await db.execute(
-                select(local_day, func.count()).where(Conversation.created_at >= since).group_by(local_day)
+                select(local_day, func.count()).where(Conversation.org_id == org_id, Conversation.created_at >= since).group_by(local_day)
             )
         ).all()
         counts = {row[0]: row[1] for row in rows}
@@ -94,12 +104,12 @@ class AnalyticsService:
         ]
 
     @staticmethod
-    async def _languages(db: AsyncSession, since: datetime) -> list[LanguageCount]:
+    async def _languages(db: AsyncSession, since: datetime, org_id: uuid.UUID) -> list[LanguageCount]:
         count = func.count()
         rows = (
             await db.execute(
                 select(Conversation.language, count)
-                .where(Conversation.created_at >= since)
+                .where(Conversation.org_id == org_id, Conversation.created_at >= since)
                 .group_by(Conversation.language)
                 .order_by(count.desc(), Conversation.language)
             )
@@ -107,12 +117,13 @@ class AnalyticsService:
         return [LanguageCount(language=lang, count=n) for lang, n in rows]
 
     @staticmethod
-    async def _intents(db: AsyncSession, since: datetime) -> list[IntentCount]:
+    async def _intents(db: AsyncSession, since: datetime, org_id: uuid.UUID) -> list[IntentCount]:
         count = func.count()
         rows = (
             await db.execute(
                 select(Message.intent, count)
-                .where(Message.created_at >= since, Message.role == RoleEnum.USER, Message.intent.is_not(None))
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(Conversation.org_id == org_id, Message.created_at >= since, Message.role == RoleEnum.USER, Message.intent.is_not(None))
                 .group_by(Message.intent)
                 .order_by(count.desc(), Message.intent)
             )
@@ -120,8 +131,10 @@ class AnalyticsService:
         return [IntentCount(intent=intent, count=n) for intent, n in rows]
 
     @staticmethod
-    async def _recent_inquiries(db: AsyncSession) -> list[InquiryRow]:
-        rows = (await db.execute(select(Inquiry).order_by(Inquiry.created_at.desc()).limit(RECENT_LIMIT))).scalars()
+    async def _recent_inquiries(db: AsyncSession, org_id: uuid.UUID) -> list[InquiryRow]:
+        rows = (
+            await db.execute(select(Inquiry).where(Inquiry.org_id == org_id).order_by(Inquiry.created_at.desc()).limit(RECENT_LIMIT))
+        ).scalars()
         return [
             InquiryRow(
                 id=str(i.id), inquiry_type=i.inquiry_type.value, destination=i.destination,
@@ -131,7 +144,7 @@ class AnalyticsService:
         ]
 
     @staticmethod
-    async def _recent_conversations(db: AsyncSession) -> list[ConversationRow]:
+    async def _recent_conversations(db: AsyncSession, org_id: uuid.UUID) -> list[ConversationRow]:
         message_count = (
             select(func.count()).where(Message.conversation_id == Conversation.id).correlate(Conversation).scalar_subquery()
         )
@@ -146,6 +159,7 @@ class AnalyticsService:
         rows = (
             await db.execute(
                 select(Conversation.session_id, Conversation.language, message_count, first_message, Conversation.created_at)
+                .where(Conversation.org_id == org_id)
                 .order_by(Conversation.created_at.desc())
                 .limit(RECENT_LIMIT)
             )

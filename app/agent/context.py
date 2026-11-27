@@ -1,11 +1,13 @@
 """In-memory per-session conversation context (MVP: lost on restart, bounded in size)."""
 
+import uuid
 from collections import OrderedDict
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.agent.contact import ContactInfo, PendingContact
+from app.core.constants import DEMO_ORG_ID
 from app.agent.hotels import OFFER_TTL_SECONDS, HotelRequest
 from app.nlp.entity_extractor import is_conversational_word
 from app.nlp.pipeline import OOD_LABEL, NLPResult
@@ -67,22 +69,24 @@ class ConversationContext:
 
 
 class ContextStore:
-    """LRU map session_id -> ConversationContext."""
+    """LRU map (organization, session_id) -> ConversationContext. Two organizations never share a context, whatever session id
+    their clients choose."""
 
     def __init__(self, max_sessions: int = MAX_SESSIONS) -> None:
         self._max = max_sessions
         self._items: OrderedDict[str, ConversationContext] = OrderedDict()
 
-    def get(self, session_id: str) -> ConversationContext:
+    def get(self, session_id: str, org_id: "uuid.UUID" = DEMO_ORG_ID) -> ConversationContext:
         """Fetch or create the context, marking it most recently used."""
-        ctx = self._items.get(session_id)
+        key = f"{org_id}:{session_id}"
+        ctx = self._items.get(key)
         if ctx is None:
             ctx = ConversationContext(session_id=session_id)
-            self._items[session_id] = ctx
+            self._items[key] = ctx
             while len(self._items) > self._max:
                 self._items.popitem(last=False)
         else:
-            self._items.move_to_end(session_id)
+            self._items.move_to_end(key)
         return ctx
 
     def __len__(self) -> int:

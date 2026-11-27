@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.faq import find_faq, list_topics
+from app.core.constants import DEMO_ORG_ID
 from app.agent.contact import ContactInfo
 from app.agent.hotels import first_city, offer_recommendation, offer_summary
 from app.database.models import InquiryStatusEnum, InquiryTypeEnum
@@ -182,6 +183,7 @@ class ToolRegistry:
         language: str = "fr",
         contact: ContactInfo | None = None,
         resume: dict[str, Any] | None = None,
+        org_id: uuid.UUID = DEMO_ORG_ID,
     ) -> ToolResult:
         """Run the tool mapped to `intent`. Never raises: failures become ToolResult(success=False).
         `contact`: when given, flight/hotel requests are only recorded once name, phone and callback time are all known
@@ -196,11 +198,11 @@ class ToolRegistry:
             elif tool == "get_exchange_rate":
                 result = await self._get_exchange_rate(entities)
             elif tool == "get_destination_info":
-                result = await self._get_destination_info(entities, db, language)
+                result = await self._get_destination_info(entities, db, language, org_id)
             elif tool == "submit_flight_inquiry":
-                result = await self._submit_inquiry(InquiryTypeEnum.FLIGHT, tool, entities, conversation_id, db, message, language, contact, resume)
+                result = await self._submit_inquiry(InquiryTypeEnum.FLIGHT, tool, entities, conversation_id, db, message, language, contact, resume, org_id)
             elif tool == "submit_hotel_inquiry":
-                result = await self._submit_inquiry(InquiryTypeEnum.HOTEL, tool, entities, conversation_id, db, message, language, contact, resume)
+                result = await self._submit_inquiry(InquiryTypeEnum.HOTEL, tool, entities, conversation_id, db, message, language, contact, resume, org_id)
             else:
                 result = self._get_faq_answer(message)
         except Exception as exc:  # noqa: BLE001 - a tool failure must never break the conversation
@@ -282,7 +284,7 @@ class ToolRegistry:
 
     # ------------------------------------------------------------------ destinations
     async def _get_destination_info(
-        self, entities: EntityResult, db: AsyncSession | None, language: str = "fr"
+        self, entities: EntityResult, db: AsyncSession | None, language: str = "fr", org_id: uuid.UUID = DEMO_ORG_ID
     ) -> ToolResult:
         name = "get_destination_info"
         if db is None:
@@ -291,19 +293,19 @@ class ToolRegistry:
         if not slugs:
             if entities.destinations:  # a place we do not carry
                 return ToolResult(False, error=f"destination_not_in_catalogue:{_clean(entities.destinations[0])}", tool_name=name)
-            top = (await self._destinations.get_all_active(db))[:3]
+            top = (await self._destinations.get_all_active(db, org_id))[:3]
             if not top:
                 return ToolResult(False, error="catalogue_empty", tool_name=name)
             return ToolResult(True, {"suggestions": [{"name": d.name_fr, "region": d.region, "tags": d.tags} for d in top]}, tool_name=name)
         if len(slugs) >= 2:  # "laquelle pour une famille ?": hand the LLM every compared place, not just the first
-            found = [d for d in [await self._destinations.get_by_slug(db, s) for s in slugs[:MAX_COMPARED]] if d and d.active]
+            found = [d for d in [await self._destinations.get_by_slug(db, s, org_id) for s in slugs[:MAX_COMPARED]] if d and d.active]
             if len(found) >= 2:
                 brief = [  # no long descriptions: both places must fit in the prompt's tool-data limit
                     {k: v for k, v in self._destination_data(d, entities, language).items() if k not in ("description", "name_ar")}
                     for d in found
                 ]
                 return ToolResult(True, {"compare": brief}, tool_name=name)
-        dest = await self._destinations.get_by_slug(db, slugs[0])
+        dest = await self._destinations.get_by_slug(db, slugs[0], org_id)
         if dest is None or not dest.active:
             return ToolResult(False, error=f"destination_not_in_catalogue:{_clean(slugs[0])}", tool_name=name)
         return ToolResult(True, self._destination_data(dest, entities, language), tool_name=name)
@@ -341,6 +343,7 @@ class ToolRegistry:
         language: str,
         contact: ContactInfo | None = None,
         resume: dict[str, Any] | None = None,
+        org_id: uuid.UUID = DEMO_ORG_ID,
     ) -> ToolResult:
         if db is None:
             return ToolResult(False, error="no_database", tool_name=tool_name)
@@ -389,10 +392,11 @@ class ToolRegistry:
             if contact is not None and contact.missing():  # ready to record, but nobody to call back yet
                 pending = {"kind": "inquiry", "extras": {"hotel_extra": hotel_extra, "flight_data": flight_data}}
                 return _need_contact(contact, tool_name, kind.value, pending)
-        if (duplicate := await self._already_pending(db, conversation_id, kind, tool_name)) is not None:
+        if (duplicate := await self._already_pending(db, conversation_id, kind, tool_name, org_id)) is not None:
             return duplicate
         inquiry = await self._inquiries.create(
             db,
+            org_id=org_id,
             conversation_id=uuid.UUID(conversation_id),
             inquiry_type=kind,
             destination=destination,
@@ -417,12 +421,14 @@ class ToolRegistry:
         }
         return ToolResult(True, data, tool_name=tool_name)
 
-    async def _already_pending(self, db: AsyncSession, conversation_id: str, kind: InquiryTypeEnum, tool_name: str) -> ToolResult | None:
+    async def _already_pending(
+        self, db: AsyncSession, conversation_id: str, kind: InquiryTypeEnum, tool_name: str, org_id: uuid.UUID = DEMO_ORG_ID,
+    ) -> ToolResult | None:
         """Idempotency: one pending_approval inquiry per session and kind. A retry (network hiccup, a repeated voice turn)
         gets the existing inquiry and its reference back instead of creating a second one for the agency to approve.
         Application-level check; the unique index comes with the Phase 1 migration (org_id)."""
         find = getattr(self._inquiries, "find_pending_for_session", None)  # a repository without it (a test double) skips the check
-        existing = await find(db, uuid.UUID(conversation_id), kind) if find is not None else None
+        existing = await find(db, uuid.UUID(conversation_id), kind, org_id=org_id) if find is not None else None
         if existing is None:
             return None
         logger.info("Inquiry %s already pending for this session: not creating another", str(existing.id)[:8])
@@ -503,14 +509,14 @@ class ToolRegistry:
 
     async def confirm_hotel_choice(
         self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None, message: str, language: str,
-        contact: ContactInfo | None = None,
+        contact: ContactInfo | None = None, org_id: uuid.UUID = DEMO_ORG_ID,
     ) -> ToolResult:
         """The customer picked one of the offers shown: re-price it, then record the inquiry with that exact stay.
         Never raises (same contract as `execute`)."""
         tool_name = "submit_hotel_inquiry"
         started = time.perf_counter()
         try:
-            result = await self._record_hotel_choice(chosen, entities, conversation_id, db, message, language, tool_name, contact)
+            result = await self._record_hotel_choice(chosen, entities, conversation_id, db, message, language, tool_name, contact, org_id)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Recording the chosen hotel failed")
             result = ToolResult(False, error=f"{type(exc).__name__}: {exc}", tool_name=tool_name)
@@ -519,7 +525,7 @@ class ToolRegistry:
 
     async def _record_hotel_choice(
         self, chosen: dict[str, Any], entities: EntityResult, conversation_id: str, db: AsyncSession | None,
-        message: str, language: str, tool_name: str, contact: ContactInfo | None = None,
+        message: str, language: str, tool_name: str, contact: ContactInfo | None = None, org_id: uuid.UUID = DEMO_ORG_ID,
     ) -> ToolResult:
         if db is None:
             return ToolResult(False, error="no_database", tool_name=tool_name)
@@ -550,10 +556,11 @@ class ToolRegistry:
                 offer = {**fresh.to_state(chosen.get("number", 0)), "number": chosen.get("number")}
         city = chosen.get("city") or (_clean(entities.destinations[0]) if entities.destinations else chosen.get("city_code", ""))
         check_in, check_out = date.fromisoformat(offer["check_in"]), date.fromisoformat(offer["check_out"])
-        if (duplicate := await self._already_pending(db, conversation_id, InquiryTypeEnum.HOTEL, tool_name)) is not None:
+        if (duplicate := await self._already_pending(db, conversation_id, InquiryTypeEnum.HOTEL, tool_name, org_id)) is not None:
             return duplicate
         inquiry = await self._inquiries.create(
             db,
+            org_id=org_id,
             conversation_id=uuid.UUID(conversation_id),
             inquiry_type=InquiryTypeEnum.HOTEL,
             destination=f"{offer['hotel_name']}, {city}"[:128],

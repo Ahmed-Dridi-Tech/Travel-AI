@@ -1,9 +1,12 @@
 """Chat service: thin adapter between the API schemas and the agent orchestrator."""
 
+import uuid
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.orchestrator import AgentOrchestrator
 from app.agent.prompts import resolve_industry
+from app.core.constants import DEMO_ORG_ID
 from app.database.repositories import conversation_repo, message_repo
 from app.schemas.chat import ChatRequest, ChatResponse, HistoryMessage, HistoryResponse
 
@@ -14,11 +17,11 @@ class ChatService:
     """Validated request in, API response out."""
 
     async def handle_message(
-        self, db: AsyncSession, request: ChatRequest, orchestrator: AgentOrchestrator
+        self, db: AsyncSession, request: ChatRequest, orchestrator: AgentOrchestrator, org_id: uuid.UUID = DEMO_ORG_ID
     ) -> ChatResponse:
-        """Run the agent for one message and map its result to the API schema."""
+        """Run the agent for one message of this organization and map its result to the API schema."""
         profile = resolve_industry(request.industry)
-        agent = await orchestrator.process(request.message, request.session_id, db, industry=profile.key)
+        agent = await orchestrator.process(request.message, request.session_id, db, industry=profile.key, org_id=org_id)
         return ChatResponse(
             session_id=request.session_id,
             message_id=agent.message_id,
@@ -37,9 +40,9 @@ class ChatService:
             agent_name=profile.agent_name,
         )
 
-    async def get_history(self, db: AsyncSession, session_id: str) -> HistoryResponse:
-        """Last HISTORY_LIMIT messages of the session's most recent conversation."""
-        conversation = await conversation_repo.get_by_session_id(db, session_id)
+    async def get_history(self, db: AsyncSession, session_id: str, org_id: uuid.UUID = DEMO_ORG_ID) -> HistoryResponse:
+        """Last HISTORY_LIMIT messages of the session's most recent conversation in this organization."""
+        conversation = await conversation_repo.get_by_session_id(db, session_id, org_id=org_id)
         if conversation is None:
             return HistoryResponse(session_id=session_id, messages=[])
         messages = await message_repo.get_by_conversation(db, conversation.id, limit=HISTORY_LIMIT)
