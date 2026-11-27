@@ -196,6 +196,20 @@ async def _start_workflow(db: Any, org_id: uuid.UUID, inquiry: Any, intent: str)
         logger.exception("Could not start the inquiry workflow")
 
 
+async def _open_inbox_conversation(db: Any, org_id: uuid.UUID, inquiry: Any) -> None:
+    """A recorded inquiry gets its inbox conversation (customer details, the chat so far). Like the workflow, it never costs the
+    customer's request: it runs in a savepoint and a failure is only logged."""
+    if not hasattr(db, "begin_nested"):  # a test double instead of a session
+        return
+    try:
+        from app.services import conversation_service
+
+        async with db.begin_nested():
+            await conversation_service.get_or_create_conversation(db, org_id, inquiry.id)
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not open the inbox conversation")
+
+
 def _need_contact(contact: ContactInfo, tool_name: str, inquiry_type: str, pending: dict[str, Any]) -> ToolResult:
     """The request is complete but nobody to call back yet: ask for the first missing detail, keep the request meanwhile."""
     missing = contact.missing()
@@ -526,6 +540,7 @@ class ToolRegistry:
             customer_name=contact.name if contact else None,
             callback_time=contact.callback_time if contact else None,
         )
+        await _open_inbox_conversation(db, org_id, inquiry)
         await _start_workflow(db, org_id, inquiry, "flight_inquiry" if is_flight else "hotel_inquiry")
         data = {
             **base, "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,
@@ -695,6 +710,7 @@ class ToolRegistry:
             + (f"\n{contact.summary_line()}" if contact else ""),
             agent_recommendation=offer_recommendation(offer),
         )
+        await _open_inbox_conversation(db, org_id, inquiry)
         await _start_workflow(db, org_id, inquiry, "hotel_inquiry")
         data: dict[str, Any] = {
             "inquiry_type": "hotel", "status": "recorded", "inquiry_status": InquiryStatusEnum.PENDING_APPROVAL.value,

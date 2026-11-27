@@ -137,6 +137,38 @@ organization is a 404. Operators and above read and decide; admins and owners cr
 decision goes through the workflow (same response; `whatsapp` reports what the workflow's notification step did). An inquiry without a
 workflow behaves exactly as before. Approving also starts the organization's `inquiry_approved` workflow, if it has one.
 
+## Phase 4: the inbox (`/api/v1/organizations/{org_id}/...`)
+
+Same rules as the other organization routes: the caller must be an active member of `{org_id}` (403 otherwise); an id of another organization is a 404. **Every route needs an operator or above** (a viewer reads and does nothing here); creating, changing and managing teams needs an admin or owner. Ids are UUIDs.
+
+An *inbox conversation* is a case an agent works on. It is **not** the AI chat thread (`conversations`/`messages`, which the assistant's memory and the customer's history read): it is created when an inquiry is recorded, and mirrors that chat so the agent sees the whole exchange, plus what only the agency sees (internal notes, system events).
+
+| Method | Path | What |
+|---|---|---|
+| GET | `/conversations?status=&priority=&assigned_to_user_id=&assigned_to_team_id=&channel=&search=&page=&page_size=` | Most recently active first. **Only `open` unless `status` says otherwise** (`open`, `assigned`, `pending`, `resolved`, `closed`, or `all`). `search` matches name, phone, e-mail, subject (wildcards are literal). `page_size` 1-100. Each item has the assignee's name and a `last_message` preview |
+| GET | `/conversations/{id}` | The whole thread (`messages` with `sender_type`, `sender_name`, `is_internal`), and the inquiry summary. This is the **agents'** view: internal notes and system events are in it |
+| POST | `/conversations/{id}/messages` | `{content, is_internal?}` → 201. The sender is always the signed-in agent. `is_internal: true` is a note for the other agents. The message is stored; it is **not sent to the customer yet** (no channel is connected) |
+| POST | `/conversations/{id}/assign` | `{user_id?, team_id?}` (at least one; the user must be an active member, the team active and of this organization). Status becomes `assigned`; a system line says who got it. 409 on a resolved conversation |
+| POST | `/conversations/{id}/takeover` | The caller takes the case: assigned to them, status `assigned`, and its **inquiry is marked `handled`**. A workflow of that inquiry that was waiting for an approval is **cancelled** |
+| POST | `/conversations/{id}/resolve` | Status `resolved`, `resolved_at` set, a system line. 409 when already resolved or closed. A new customer message in the chat reopens it |
+| PATCH | `/conversations/{id}/priority` | `{priority: low \| normal \| high \| urgent}` |
+| PATCH | `/conversations/{id}/tags` | `{tags: [...]}` replaces them (trimmed, de-duplicated without regard to case; at most 20 of 40 characters) |
+| GET | `/assignees` | The organization's active users `{id, full_name, email, role}`: what the assign and task pickers list |
+| GET | `/customers/{phone_or_email}/timeline` | Every conversation of one customer (a phone in any format, or an e-mail), latest first, each with its inquiry summary and `message_count`. **An unknown customer is `[]`, not a 404.** URL-encode a `+` as `%2B` |
+| GET | `/teams` | Active teams with their members (`?include_inactive=true` for all) |
+| POST | `/teams` | admin · `{name, description?, color?}` (`#rrggbb`) → 201; 409 when the name exists |
+| PATCH | `/teams/{id}` | admin · `{name?, description?, color?, is_active?}` |
+| POST | `/teams/{id}/members` | admin · `{user_id}` → 201 with the team; 422 for someone who is not a member of the organization, 409 when already in |
+| DELETE | `/teams/{id}/members/{user_id}` | admin · 204 |
+| GET | `/tasks?status=&assigned_to_user_id=&conversation_id=&due_before=&page=&page_size=` | Due soonest first (no due date last) |
+| POST | `/tasks` | `{title, description?, priority?, assigned_to_user_id?, conversation_id?, inquiry_id?, due_at?}` → 201 |
+| PATCH | `/tasks/{id}` | Only the fields sent change (an explicit `null` clears the assignee or the due date). Moving to `done` stamps `completed_at`; moving back clears it |
+| POST | `/tasks/{id}/complete` | → `done`. 409 when already done or cancelled |
+
+**How things get into the inbox.** Recording an inquiry (the agent's flight request, or the hotel the customer picked) opens its inbox conversation in a savepoint (a failure never costs the customer's request) and copies the chat so far; every later chat turn of that session is mirrored too. A workflow's `create_task` step becomes a real task (`source: "workflow"`, tied to the inquiry and its conversation) when the outbox processor delivers its `task_created` event.
+
+**Never customer-facing.** `is_internal` notes and `system` events are for agents only. No customer-facing route reads the inbox yet; any future one must go through `conversation_service.customer_visible` (tested).
+
 ## Next.js proxy routes (`web/app/api/*`)
 Browser → Next (checks header `x-dashboard-password` with `timingSafeEqual`, fails closed when `DASHBOARD_PASSWORD` unset) → FastAPI with `X-API-Key`. A 401 from FastAPI is rewritten to 502 (server key problem, not the user's).
 

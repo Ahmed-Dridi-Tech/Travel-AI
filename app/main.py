@@ -17,9 +17,12 @@ from app.api.routes.agents import router as agents_router
 from app.api.routes.analytics import router as analytics_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.inbox import router as inbox_router
 from app.api.routes.inquiries import router as inquiries_router
 from app.api.routes.knowledge import router as knowledge_router
 from app.api.routes.organizations import router as organizations_router
+from app.api.routes.tasks import router as tasks_router
+from app.api.routes.teams import router as teams_router
 from app.api.routes.voice import router as voice_router
 from app.api.routes.workflows import router as workflows_router
 from app.core.config import get_settings
@@ -90,6 +93,9 @@ def create_app() -> FastAPI:
     app.include_router(inquiries_router, prefix="/api/v1")
     app.include_router(voice_router, prefix="/api/v1")
     app.include_router(workflows_router, prefix="/api/v1")
+    app.include_router(inbox_router, prefix="/api/v1")
+    app.include_router(teams_router, prefix="/api/v1")
+    app.include_router(tasks_router, prefix="/api/v1")
 
     @app.get("/health", tags=["system"])
     async def health(db: AsyncSession = Depends(get_db)) -> dict[str, str]:

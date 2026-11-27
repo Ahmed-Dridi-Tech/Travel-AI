@@ -62,4 +62,9 @@ class Inquiry(OrgOwnedMixin, UUIDMixin, TimestampMixin, Base):
         ForeignKey("workflow_executions.id", ondelete="SET NULL", use_alter=True), index=True, default=None
     )
 
+    # the inbox conversation an agent works this inquiry in (None until one is opened); `conversation_id` above is the AI chat thread
+    inbox_conversation_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("inbox_conversations.id", ondelete="SET NULL", use_alter=True), index=True, default=None
+    )
+
     conversation: Mapped["Conversation"] = relationship(back_populates="inquiries")

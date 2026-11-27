@@ -19,6 +19,7 @@ export async function forwardRaw(request: NextRequest, path: string): Promise<Ne
       body: hasBody ? await request.arrayBuffer() : undefined,
       cache: "no-store",
     });
+    if (res.status === 204) return new NextResponse(null, { status: 204 }); // nothing to relay (a removed team member)
     const payload = await res.json().catch(() => ({ detail: "Invalid response" }));
     return NextResponse.json(payload, { status: res.status });
   } catch {

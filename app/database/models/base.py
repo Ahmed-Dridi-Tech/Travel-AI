@@ -109,6 +109,61 @@ class InquiryStatusEnum(str, enum.Enum):
     REJECTED = "rejected"  # a human declined
 
 
+class ChannelEnum(str, enum.Enum):
+    """Where an inbox conversation comes from."""
+
+    CHAT = "chat"
+    WHATSAPP = "whatsapp"
+    VOICE = "voice"
+    EMAIL = "email"
+
+
+class ConversationStatusEnum(str, enum.Enum):
+    """Where an inbox conversation stands: open (nobody has it), assigned, pending (waiting for the customer), resolved, closed."""
+
+    OPEN = "open"
+    ASSIGNED = "assigned"
+    PENDING = "pending"
+    RESOLVED = "resolved"
+    CLOSED = "closed"
+
+
+class ConversationPriorityEnum(str, enum.Enum):
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    URGENT = "urgent"
+
+
+class SenderTypeEnum(str, enum.Enum):
+    """Who wrote an inbox message. `system` messages are events (assigned, resolved...) and, like internal notes, are never shown to a customer."""
+
+    CUSTOMER = "customer"
+    AGENT = "agent"
+    AI = "ai"
+    SYSTEM = "system"
+
+
+class ContentTypeEnum(str, enum.Enum):
+    TEXT = "text"
+    IMAGE = "image"
+    FILE = "file"
+    EVENT = "event"
+
+
+class TaskStatusEnum(str, enum.Enum):
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    DONE = "done"
+    CANCELLED = "cancelled"
+
+
+class TaskPriorityEnum(str, enum.Enum):
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+
+
 def pg_enum(enum_cls: type[enum.Enum], name: str) -> SAEnum:
     """Native PostgreSQL enum persisting the member *values* ('user'), not names ('USER')."""
     return SAEnum(enum_cls, name=name, values_callable=lambda e: [m.value for m in e])

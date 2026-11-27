@@ -9,10 +9,12 @@ const TABS = [
   { href: "/dashboard", label: "Aperçu", exact: true },
   { href: "/dashboard/agents", label: "Agents", exact: false },
   { href: "/dashboard/knowledge", label: "Connaissances", exact: false },
+  { href: "/dashboard/inbox", label: "Boîte de réception", exact: false },
+  { href: "/dashboard/tasks", label: "Tâches", exact: false },
   { href: "/dashboard/workflows", label: "Workflows", exact: false },
 ];
 
-/** Overview / agents / knowledge / workflows, above every dashboard page. */
+/** Overview / agents / knowledge / inbox / tasks / workflows, above every dashboard page. */
 export function DashboardTabs() {
   const pathname = usePathname();
   return (

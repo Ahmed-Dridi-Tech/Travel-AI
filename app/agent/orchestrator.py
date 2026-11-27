@@ -226,6 +226,7 @@ class AgentOrchestrator:
         assistant = await message_repo.add_message(
             db, conversation.id, RoleEnum.ASSISTANT, reply, nlp.intent, nlp.intent_confidence
         )
+        await self._mirror_to_inbox(db, conversation.id)
         return AgentResponse(
             response_text=reply,
             language=language,
@@ -257,6 +258,20 @@ class AgentOrchestrator:
         except Exception:  # noqa: BLE001
             logger.exception("Knowledge search failed; answering without it")
             return []
+
+    @staticmethod
+    async def _mirror_to_inbox(db: AsyncSession, chat_conversation_id: Any) -> None:
+        """If this chat has an inbox conversation (an inquiry was recorded in it), the new turn goes into that thread too, so the agent
+        who opens it sees the whole exchange. Never costs the customer's answer: a savepoint, and a failure is only logged."""
+        if not hasattr(db, "begin_nested"):
+            return
+        try:
+            from app.services import conversation_service
+
+            async with db.begin_nested():
+                await conversation_service.mirror_chat(db, chat_conversation_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("Could not mirror the chat turn into the inbox")
 
     @staticmethod
     def _contact_for(ctx: ConversationContext, entities: Any) -> ContactInfo:

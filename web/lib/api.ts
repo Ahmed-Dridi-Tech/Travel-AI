@@ -119,6 +119,7 @@ export async function request<T>(url: string, init: RequestInit = {}, timeoutMs 
     if (res.status === 401) throw new ApiError("unauthorized", 401);
     if (res.status === 409) throw new ApiError("conflict", 409);
     if (!res.ok) throw new ApiError("http", res.status);
+    if (res.status === 204) return null as T; // no body (a removal)
     return (await res.json()) as T;
   } catch (err) {
     if (err instanceof ApiError) throw err;

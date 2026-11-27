@@ -144,8 +144,12 @@ class OutboxProcessor:
         raise ValueError(f"unknown WHATSAPP_PROVIDER {provider!r}")
 
     async def _handle_task(self, db: AsyncSession, event: OutboxEvent) -> None:
-        """Stub (Phase 4, the operations inbox)."""
-        logger.info("Task event %s (stub): %s", event.id, event.payload)
+        """A workflow's `create_task` step: makes the task in the event's own transaction, so the task and the event's `delivered` status
+        are saved together (a retry never makes a second task)."""
+        from app.services import task_service
+
+        task = await task_service.create_task_from_workflow(db, event.organization_id, event.payload or {})
+        logger.info("Task %s created for workflow event %s", task.id, event.id)
 
     async def _handle_webhook(self, db: AsyncSession, event: OutboxEvent) -> None:
         """Stub (Phase 5). No URL is called from here yet."""

@@ -1,7 +1,61 @@
 # Rihla — Project Status
 
-**As of:** 2026-11-27 · **Current phase:** Phase 3 complete (workflow engine) → next: Phase 4, Human Operations Inbox
-**Branch:** `main` · Phase 3 = 2 commits (models and migration, then the engine; `git log --oneline`)
+**As of:** 2026-11-28 · **Current phase:** Phase 4 complete (human operations inbox) → next: Phase 5, Integrations + Industry Packs
+**Branch:** `main` · Phase 4 = 1 commit (`git log --oneline`)
+
+## Tests
+`pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1338 collected → 1337 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
+- Before Phase 4: 1215. Phase 4 added **123**, all in `tests/test_phase4.py`: creating a conversation from an inquiry and mirroring the chat (idempotent, reopening), messages and internal notes, assignment, resolve and takeover (including the workflow it cancels), listing (filters, search, paging, order, organization scoping), the customer timeline, teams, tasks (service, routes, and the tasks a workflow makes through the outbox), roles and tenant isolation on every route, and the whole inbox end to end with the real NLP and a real chat turn. A deliberate break of the organization scoping in `get_conversation` is caught by 3 of them.
+- The earlier suite passes; the only edit to an old test is the table list in `test_models.py`.
+- Frontend: `tsc` and `next lint` clean. Run end to end against the live API and the Next server (a throwaway organization filled by a **real chat** that recorded an inquiry): the inbox list and split view, reply, internal note, assign, take over, resolve, the Ouvert/Assigné/Résolu tabs, teams (create, add a member), the tasks board (create, move across the three columns), mobile widths, an empty console. Test data removed.
+- Gaps: no frontend unit tests; no test with two real agents acting at once (the rows are locked, not raced); **the pgvector code path (Phase 2) has still never run on a real pgvector**.
+
+## What Phase 4 delivered
+- **Models + migration `e5b1c9d7f3a4`** (applied, round trip proven, `alembic check` clean; its downgrade also drops the enum types): `teams`, `team_members`, `inbox_conversations`, `inbox_messages`, `tasks`, and `inquiries.inbox_conversation_id`.
+- **Conversation service** (`conversation_service.py`): `get_or_create_conversation` (from an inquiry; copies the chat so far), `mirror_chat` (every later turn, idempotent through `source_message_id`), `list_conversations` (status default `open`, priority, assignee, team, channel, search, pages up to 100), `assign_conversation`, `add_message`, `resolve_conversation`, `human_takeover`, priority and tags, `customer_timeline`, and `customer_visible` (what a customer may ever be shown).
+- **Takeover** assigns the agent, sets the inquiry to `handled`, and **cancels** the inquiry's workflow if it was waiting for an approval (nobody will approve something a person is handling).
+- **Task service** and **team service**; the outbox `task_created` handler is real: a workflow's `create_task` step now makes a task (`source: "workflow"`), tied to its inquiry and inbox conversation, in the same transaction as the event's `delivered` status.
+- **API** under `/api/v1/organizations/{org_id}/`: conversations (list, detail, assign, messages, resolve, takeover, priority, tags), `/assignees`, teams (+ members), tasks, `/customers/{phone_or_email}/timeline`. Every route needs an operator or above; team management needs an admin. See `API_REFERENCE.md`.
+- **Wiring:** recording an inquiry opens its inbox conversation (savepoint: it never costs the customer's request); each chat turn is mirrored into it (same protection). Voice calls get the same, because they run the same orchestrator.
+- **Dashboard:** tabs **Boîte de réception** and **Tâches**; `/dashboard/inbox` (split view, no navigation: list with status tabs, search and priority, thread with customer / agent / AI / system / internal-note styling, compose box with the internal-note toggle, assign dialog, take over, resolve, priority), `/dashboard/inbox/teams`, `/dashboard/tasks` (kanban Ouvert / En cours / Terminé with a create dialog). Refreshes by polling (10 s inbox, 15 s tasks).
+- **Fixed on the way:** the dashboard's `/api/org` proxy **dropped the query string**, so every filter, search and page sent from the browser was ignored by the API (the Phase 3 executions filter was affected the same way; nothing used it yet). It also now relays `PATCH` and `204 No Content`.
+
+## Deviations from the Phase 4 brief (and why)
+| Brief | Done | Why |
+|---|---|---|
+| New `Conversation` model (`conversation.py`), `ConversationMessage` | **`InboxConversation` / `InboxMessage`** (`inbox_conversation.py`, `inbox_message.py`) | `Conversation` and `Message` already exist: they are the AI chat store (every session, the customer's history endpoint, the assistant's memory). Putting internal notes, assignment and events there would put them in the customer's history and the LLM's prompts. The inbox conversation is a *case* made from an inquiry; the chat is mirrored into it |
+| `Inquiry.conversation_id` → Conversation | **`Inquiry.inbox_conversation_id`** | `inquiries.conversation_id` already exists (NOT NULL, the chat thread) |
+| `conversation_id` NOT NULL link; `metadata` attribute | the column is `metadata`, the attribute `extra` | SQLAlchemy reserves `metadata` on declarative classes |
+| `Task.created_by_user_id` required | **nullable**, plus `source` (`user` / `workflow`) and `workflow_execution_id` | a task a workflow makes has no user |
+| Routes `/conversations`, `/teams`, `/tasks`, `/customers/...`, router in `app/api/router.py` | the same paths under `/api/v1/organizations/{org_id}/`, registered in `main.py` | the repo's convention (as in Phase 3); a user of another organization gets 403, a foreign id inside their own organization 404 |
+| "After the AI response is added: `add_message(sender_type="ai")`" in chat | the chat turn is **mirrored** (copied by `source_message_id`) after it is saved | the chat store stays the single place a turn is written; the copy cannot double or drift |
+| Takeover sets the inquiry to `handled` | yes, **and cancels a workflow waiting for its approval** | otherwise the workflow would wait for 48 h on an inquiry nobody can approve any more, then fail |
+| `list_conversations` default order only | status defaults to **open** (as the brief's route test says); `assigned` / `resolved` / `all` on request | the tabs of the inbox |
+| System messages "Assigned to <name>" | stored in English as written in the brief, with `metadata.event`; the dashboard shows them in French | one language for the audit trail |
+| (not in the brief) | `GET /assignees`, team `include_inactive`, `POST /conversations/{id}/…` also on resolved conversations | the pickers need the people; a note after a resolution is useful |
+| Sidebar links | two **tabs** (Boîte de réception, Tâches) beside the others | the dashboard's sections are tabs |
+
+## Known limitations
+| Sev | Item |
+|---|---|
+| High | **An agent's reply is stored but not sent to the customer**: no channel is connected (WhatsApp / BuzzBip arrive in Phase 5), and the web chat does not read the inbox |
+| High | **The AI keeps answering after a human takes over**: takeover assigns the case and marks the inquiry `handled`, but the chat assistant is not paused for that conversation. A customer writing again gets the assistant's answer next to the agent's |
+| Med | **No real-time push**: the inbox and the board refresh by polling (10 s / 15 s) |
+| Med | **`is_internal` is enforced in one place** (`customer_visible`), and no customer-facing route reads the inbox yet; the guarantee is tested for that function and for the chat history, but a future customer-facing route must use it (Phase 5) |
+| Med | **No SLA alerting**: `sla_due_at` is stored and never read |
+| Low | A chat that records two inquiries (a flight and a hotel) gets two inbox conversations, and **both mirror the whole chat**, so the same customer line appears in each |
+| Low | No endpoint to close (`closed`) or set `pending`; resolve, and a new customer message reopening it, are the only status changes besides assignment. No way to edit or delete a message, a team, or a task |
+| Low | The customer timeline is an API only (no dashboard page yet) |
+| Low | BuzzBip provider, `http_webhook`, and the missing workflow editor from Phase 3, and pgvector from Phase 2, are still open |
+
+## Next
+**Phase 5 — Integrations + Industry Packs:** BuzzBip (so replies reach customers and the rejection notice is delivered), Google Calendar, hospitality and healthcare packs. Before it, decide what an agent's takeover should do to the AI in that conversation, and create the remote/CI/pgvector items listed in earlier phases.
+
+---
+
+# Phase 3 (kept for reference)
+
+**As of:** 2026-11-27 · workflow engine complete
 
 ## Tests
 `pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1215 collected → 1214 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
