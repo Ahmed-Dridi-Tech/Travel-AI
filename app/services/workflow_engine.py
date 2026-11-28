@@ -42,6 +42,7 @@ from app.database.models import (
 from app.database.models.base import utcnow
 from app.services import workflow_actions
 from app.services.errors import ConflictError, NotFoundError
+from app.services.usage_service import UsageService
 from app.services.workflow_actions import PermanentError
 from app.services.workflow_graph import InvalidGraph, first_node_id, validate_graph
 from app.workers import tasks
@@ -247,6 +248,7 @@ async def trigger_workflow(
     except IntegrityError:
         return await _by_key(db, idempotency_key)
     db.add(OutboxEvent(organization_id=org_id, event_type="workflow.start", payload={"execution_id": str(execution.id)}))
+    await UsageService.record(db, org_id, "workflow_execution", 1, metadata={"trigger": trigger_type, "workflow": definition.name})  # a run that exists counts once
     if inquiry_id is not None:
         inquiry = await db.get(Inquiry, inquiry_id)
         if inquiry is not None and inquiry.org_id == org_id and inquiry.workflow_execution_id is None:  # the first run owns the inquiry

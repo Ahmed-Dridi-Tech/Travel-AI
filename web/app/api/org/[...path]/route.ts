@@ -4,9 +4,9 @@ import { forwardRaw } from "@/lib/agency-proxy";
 
 export const dynamic = "force-dynamic";
 
-// /api/org/<organization id>/<agents|knowledge-bases|tools|workflows|conversations|teams|tasks|assignees>/... -> /api/v1/organizations/<id>/... on FastAPI, as the signed-in user.
+// /api/org/<organization id>/<agents|knowledge-bases|tools|workflows|conversations|teams|tasks|assignees|usage|sla>/... -> /api/v1/organizations/<id>/... on FastAPI, as the signed-in user.
 // Only these resources are relayed (organization settings, members and API keys are not reachable from the dashboard pages).
-const ALLOWED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(agents|knowledge-bases|tools|workflows|conversations|teams|tasks|assignees)(\/[0-9a-zA-Z-]+)*$/i;
+const ALLOWED = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/(agents|knowledge-bases|tools|workflows|conversations|teams|tasks|assignees|usage|sla)(\/[0-9a-zA-Z-]+)*$/i;
 
 async function relay(request: NextRequest, { params }: { params: { path: string[] } }) {
   const path = params.path.join("/");
@@ -14,4 +14,4 @@ async function relay(request: NextRequest, { params }: { params: { path: string[
   return forwardRaw(request, `/api/v1/organizations/${path}${request.nextUrl.search}`); // the query (status, search, page...) goes along
 }
 
-export { relay as GET, relay as POST, relay as PATCH, relay as DELETE };
+export { relay as GET, relay as POST, relay as PUT, relay as PATCH, relay as DELETE };

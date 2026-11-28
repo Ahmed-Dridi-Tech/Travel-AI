@@ -140,6 +140,9 @@ class OutboxProcessor:
             await provider.send_message(str(phone), str(payload["body"]))
         else:
             await provider.send_template(str(phone), str(payload.get("template") or ""), payload.get("variables") or {})
+        from app.services.usage_service import UsageService
+
+        await UsageService.record(db, event.organization_id, "whatsapp_message", 1, metadata={"provider": provider.provider_name})  # delivered: now it counts
 
     async def _handle_task(self, db: AsyncSession, event: OutboxEvent) -> None:
         """A workflow's `create_task` step: makes the task in the event's own transaction, so the task and the event's `delivered` status

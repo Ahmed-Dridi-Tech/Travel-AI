@@ -22,6 +22,7 @@ import {
   type Team,
 } from "@/lib/inbox-api";
 import { atLeast } from "@/lib/roles";
+import { useOverdueCount } from "@/lib/use-overdue-count";
 import { cn } from "@/lib/utils";
 
 const TABS: { id: ConversationStatus; label: string }[] = [
@@ -33,6 +34,7 @@ const POLL_MS = 10_000; // no push yet: the lists refresh by themselves
 
 export function InboxView({ orgId, role }: { orgId: string; role: string }) {
   const allowed = atLeast(role, "operator");
+  const overdue = useOverdueCount(allowed ? orgId : null);
   const [tab, setTab] = useState<ConversationStatus>("open");
   const [search, setSearch] = useState("");
   const [items, setItems] = useState<Conversation[] | null>(null);
@@ -123,7 +125,14 @@ export function InboxView({ orgId, role }: { orgId: string; role: string }) {
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex items-center justify-between gap-3 border-b bg-white px-4 py-3 md:px-6">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Boîte de réception</h1>
+          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+            Boîte de réception
+            {overdue > 0 && (
+              <span data-testid="sla-header-badge" className="rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white" title="Conversations qui ont dépassé leur délai de réponse">
+                {overdue} en retard
+              </span>
+            )}
+          </h1>
           <p className="text-xs text-muted-foreground">Les conversations qui demandent une personne : prendre en charge, répondre, résoudre.</p>
         </div>
         <Link href="/dashboard/inbox/teams" className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">

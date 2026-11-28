@@ -35,6 +35,7 @@ from app.database.models.base import utcnow
 from app.services import inquiry_rules
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.pagination import Page, clamp, like_pattern
+from app.services.sla_service import SLAService
 
 MAX_MESSAGE_CHARS = 10_000
 MAX_TAGS = 20
@@ -164,6 +165,7 @@ async def get_or_create_conversation(
         subject=f"{INQUIRY_LABELS.get(inquiry.inquiry_type, 'Demande')} · {destination}"[:200], customer_name=inquiry.customer_name,
         customer_phone=inquiry.customer_phone,
     )
+    await SLAService.set_sla(db, conversation)  # the clock starts with the conversation
     db.add(conversation)
     await db.flush()
     inquiry.inbox_conversation_id = conversation.id
@@ -345,6 +347,7 @@ async def is_ai_paused(db: AsyncSession, org_id: uuid.UUID, session_id: str) -> 
 async def set_priority(db: AsyncSession, org_id: uuid.UUID, conversation_id: uuid.UUID, priority: ConversationPriorityEnum | str) -> InboxConversation:
     conversation = await get_conversation(db, org_id, conversation_id, for_update=True)
     conversation.priority = _enum(ConversationPriorityEnum, priority, "priority")
+    await SLAService.set_sla(db, conversation)  # a new priority is a new deadline, counted from now
     return conversation
 
 

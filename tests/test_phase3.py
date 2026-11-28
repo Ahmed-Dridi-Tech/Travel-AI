@@ -1003,7 +1003,7 @@ async def test_a_definition_needs_a_valid_graph_and_a_known_trigger(api: httpx.A
     owner = await register(api)
     broken = {"name": "x", "trigger_type": "inquiry_created", "definition": {"nodes": {"a": {"type": "trigger", "next_node": "ghost"}}}}
     r = await api.post(f"{wf(owner.org_id)}/definitions", headers=owner.headers, json=broken)
-    assert r.status_code == 422 and "Invalid workflow" in r.json()["detail"]
+    assert r.status_code == 422 and any("ghost" in message for message in r.json()["detail"])
     assert (await api.post(f"{wf(owner.org_id)}/definitions", headers=owner.headers, json={**DEFINITION_BODY, "trigger_type": "full_moon"})).status_code == 422
     assert (await api.post(f"{wf(owner.org_id)}/definitions", headers=owner.headers, json={**DEFINITION_BODY, "name": "  "})).status_code == 422
 

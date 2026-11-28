@@ -121,8 +121,11 @@ organization is a 404. Operators and above read and decide; admins and owners cr
 
 | Method | Path | Role | What |
 |---|---|---|---|
-| POST | `/definitions` | admin | Body `{name, description?, trigger_type, definition}`. `trigger_type`: `inquiry_created`, `inquiry_approved`, `manual`, `conversation_ended`, `webhook`. The graph is validated (422 `Invalid workflow: ...`); it is created `active`; the same name again is the next version. 201 |
+| POST | `/definitions` | admin | Body `{name, description?, trigger_type, definition, status?}`. `trigger_type`: `inquiry_created`, `inquiry_approved`, `manual`, `conversation_ended`, `webhook`. `status`: `active` (default) or `draft` (saved, never triggered). The graph is validated by `workflow_validator.validate_workflow_dag` (Phase 6): a broken one is a **422 whose `detail` is the list of every problem**, one sentence each. The same name again is the next version. 201 |
 | GET | `/definitions` | operator | The organization's definitions, newest first |
+| GET | `/definitions/{id}` | operator | One definition (404 for another organization's) |
+| PUT | `/definitions/{id}` | admin | Body `{name, description?, trigger_type, definition}` (validated like a new one). A **draft** is changed in place; an `active` or `archived` workflow is never edited under its runs: the save makes a **new draft version** (same name, next number) and the response carries its new id |
+| POST | `/definitions/{id}/publish` | admin | Validates the stored graph again, makes it `active` and archives the other active versions of the same name. Publishing an active workflow changes nothing. 422 with the list when the graph is broken |
 | GET | `/executions?status=&limit=50&offset=0` | operator | Executions with `current_node_id` and `step_count`. `status`: running, waiting_human, completed, failed, cancelled (422 otherwise); `limit` 1-200 |
 | GET | `/executions/{id}` | operator | The run: `steps` (node, type, status, output, `duration_ms`), `approvals`, `context`, and `pending_approval` (with the inquiry) while it waits |
 | GET | `/approvals/pending` | operator | Approvals waiting for a person, oldest first, each with its `inquiry` (type, destination, dates, travelers, name, phone, best time to call, agent summary) |
@@ -193,3 +196,16 @@ Browser → Next (checks header `x-dashboard-password` with `timingSafeEqual`, f
 | GET | `/api/v1/industry-packs/{name}` | The same plus `tool_details` (name, description). 404 for an unknown pack. The pack's prompt text is not exposed |
 
 Agent versions (`POST .../agents/{id}/versions`) accept `industry_pack` (null, blank = none; unknown name = 422). Version responses include `industry_pack` and `effective_tools` (the version's own tools plus the pack's). Conversation responses include `ai_paused`.
+
+
+## Phase 6: usage, plans and SLA (`/api/v1/organizations/{org_id}/...`)
+
+| Method | Path | Role | What |
+|---|---|---|---|
+| GET | `/usage?year=&month=` | operator | The month's usage against the organization's plan (default: the current UTC month). `{plan, period: "2026-11", usage: {llm_tokens_input, llm_tokens_output, api_call, whatsapp_message, workflow_execution: {used, limit, pct}}, resources: {agents, knowledge_bases, team_members: {used, limit, pct}}}`. `limit` -1 = unlimited. Limits are **reported, not enforced** (Phase 7). 422 for a month outside 1-12 |
+| GET | `/usage/events?event_type=&limit=100&offset=0` | **admin** | The usage log, newest first (`limit` 1-500), `{items, total, limit, offset}`. For debugging; operators get 403 |
+| GET | `/sla/overdue?limit=50` | operator | `{count, conversations: [...]}`: open, assigned and pending conversations whose `sla_due_at` has passed, most overdue first (`count` is the total, `conversations` is cut at `limit`) |
+
+`sla_due_at` is set when a conversation is created and again whenever its priority changes (`PATCH /conversations/{id}/priority`): urgent 1 h, high 2 h, normal 8 h, low 24 h, counted from that moment.
+
+Plans (`BillingService.PLAN_LIMITS`): `free` (default for a new organization), `starter`, `pro`. A plan name the table does not know counts as `free`.

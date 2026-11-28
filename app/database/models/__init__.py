@@ -33,6 +33,8 @@ from app.database.models.outbox_event import OutboxEvent
 from app.database.models.task import Task
 from app.database.models.team import Team
 from app.database.models.team_member import TeamMember
+from app.database.models.usage_event import UsageEvent
+from app.database.models.usage_summary import UsageSummary
 from app.database.models.user import User
 from app.database.models.workflow_approval import WorkflowApproval
 from app.database.models.workflow_definition import WorkflowDefinition
@@ -71,6 +73,8 @@ __all__ = [
     "TaskStatusEnum",
     "Team",
     "TeamMember",
+    "UsageEvent",
+    "UsageSummary",
     "User",
     "WorkflowApproval",
     "WorkflowDefinition",

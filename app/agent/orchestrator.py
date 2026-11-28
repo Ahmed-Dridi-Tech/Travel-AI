@@ -36,6 +36,8 @@ from app.integrations.llm.provider import get_llm_provider
 from app.nlp.language_detector import MIN_RELIABLE_CONFIDENCE
 from app.nlp import get_pipeline
 from app.nlp.pipeline import OOD_LABEL, NLPResult
+from app.services.billing_service import BillingService
+from app.services.usage_service import UsageService
 
 logger = logging.getLogger(__name__)
 
@@ -188,6 +190,7 @@ class AgentOrchestrator:
 
         tool_result = ToolResult(success=True, tool_name="none")
         tokens = 0
+        usage: dict[str, Any] = {}  # what the language model used this turn (input / output tokens, model), for the metering
         passages = [] if contact_turn else await self._knowledge_for(config, user_message, org_id, db, nlp)
         knowledge_only = nlp.is_out_of_domain and nlp.ood_reason != "pipeline_error" and bool(passages)  # outside the trained domain, but the agent's documents answer
         if nlp.ood_reason == "pipeline_error":
@@ -236,7 +239,7 @@ class AgentOrchestrator:
             else:
                 reply, tokens = await self._format_reply(
                     nlp, tool_result, history, language, group, settings, ctx.last_reference, industry,
-                    instructions, passages,
+                    instructions, passages, usage,
                 )
             if reference and reference not in reply:  # the customer must always get the number, whatever the LLM wrote
                 reply = f"{reply.rstrip()}\n\n{REFERENCE_LINES[group].format(reference=reference)}"
@@ -245,6 +248,7 @@ class AgentOrchestrator:
             db, conversation.id, RoleEnum.ASSISTANT, reply, nlp.intent, nlp.intent_confidence
         )
         await self._mirror_to_inbox(db, conversation.id)
+        await self._meter(db, org_id, conversation.id, config, usage, nlp.intent, tool_result.tool_name)
         return AgentResponse(
             response_text=reply,
             language=language,
@@ -302,11 +306,27 @@ class AgentOrchestrator:
             await message_repo.add_message(db, conversation.id, RoleEnum.USER, user_message, "human_takeover", None)
         assistant = await message_repo.add_message(db, conversation.id, RoleEnum.ASSISTANT, reply, "human_takeover", None)
         await self._mirror_to_inbox(db, conversation.id)
+        await self._meter(db, org_id, conversation.id, None, {}, "human_takeover", "none")  # still an API call; no model was used
         return AgentResponse(
             response_text=reply, language=language, intent="human_takeover", is_out_of_domain=False, destinations=[], tool_used="none",
             tool_success=True, is_tunisian=language in ("tun_ar", "tun_lat"), processing_time_ms=(time.perf_counter() - started) * 1000,
             llm_tokens_used=0, message_id=str(assistant.id),
         )
+
+    @staticmethod
+    async def _meter(db: AsyncSession, org_id: uuid.UUID, conversation_id: Any, config: AgentVersion | None, usage: dict[str, Any], intent: str, tool: str) -> None:
+        """Counts this turn for the organization: the model's input and output tokens, and one API call. Never raises (UsageService.record
+        swallows its own failures) and never blocks the answer; going over the plan only logs a warning in this phase."""
+        if not hasattr(db, "begin_nested"):  # a test double instead of a session
+            return
+        version_id = getattr(config, "id", None)
+        detail = {"intent": intent, "tool": tool}
+        for kind, key in (("llm_tokens_input", "input"), ("llm_tokens_output", "output")):
+            await UsageService.record(
+                db, org_id, kind, int(usage.get(key) or 0), model=usage.get("model"), conversation_id=conversation_id, agent_version_id=version_id, metadata=detail,
+            )
+        await UsageService.record(db, org_id, "api_call", 1, conversation_id=conversation_id, agent_version_id=version_id, metadata=detail)
+        await BillingService.warn_if_over_limit(db, org_id, "api_call")
 
     @staticmethod
     async def _mirror_to_inbox(db: AsyncSession, chat_conversation_id: Any) -> None:
@@ -407,6 +427,7 @@ class AgentOrchestrator:
         industry: str | None = None,
         instructions: str | None = None,
         knowledge: list[str] | None = None,
+        usage: dict[str, Any] | None = None,
     ) -> tuple[str, int]:
         prompt = build_user_prompt(nlp, tool_result, history, language, known_reference, knowledge)
         try:
@@ -419,6 +440,8 @@ class AgentOrchestrator:
         except Exception:  # noqa: BLE001 - any provider failure degrades to a canned reply
             logger.exception("LLM call failed; sending fallback reply")
             return FALLBACK_MESSAGES[group], 0
+        if usage is not None:
+            usage.update(input=response.input_tokens, output=response.output_tokens, model=response.model)
         return response.content, response.input_tokens + response.output_tokens
 
 

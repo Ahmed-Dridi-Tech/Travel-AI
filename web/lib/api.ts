@@ -106,8 +106,18 @@ export class ApiError extends Error {
   constructor(
     public kind: "network" | "timeout" | "unauthorized" | "conflict" | "http",
     public status?: number,
+    /** The API's `detail` of a refused request: a message, or the list of messages of a refused workflow graph. */
+    public detail?: unknown,
   ) {
     super(`${kind}${status ? ` ${status}` : ""}`);
+  }
+}
+
+async function detailOf(res: Response): Promise<unknown> {
+  try {
+    return ((await res.json()) as { detail?: unknown }).detail;
+  } catch {
+    return undefined; // no JSON body: the status is all there is
   }
 }
 
@@ -118,7 +128,7 @@ export async function request<T>(url: string, init: RequestInit = {}, timeoutMs 
     const res = await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
     if (res.status === 401) throw new ApiError("unauthorized", 401);
     if (res.status === 409) throw new ApiError("conflict", 409);
-    if (!res.ok) throw new ApiError("http", res.status);
+    if (!res.ok) throw new ApiError("http", res.status, await detailOf(res));
     if (res.status === 204) return null as T; // no body (a removal)
     return (await res.json()) as T;
   } catch (err) {

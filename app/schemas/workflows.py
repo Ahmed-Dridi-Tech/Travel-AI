@@ -15,6 +15,24 @@ class DefinitionCreate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     trigger_type: Literal["inquiry_created", "inquiry_approved", "manual", "conversation_ended", "webhook"]
     definition: dict[str, Any] = Field(description="The graph: see app/services/workflow_graph.py for the two accepted shapes")
+    status: Literal["draft", "active"] = Field(default="active", description="`draft` saves without making it live (publish makes it live)")
+
+    @field_validator("name")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name must not be empty")
+        return value
+
+
+class DefinitionUpdate(BaseModel):
+    """What the visual builder saves: the whole workflow (the same fields as a new one, without a status)."""
+
+    name: str = Field(min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=2000)
+    trigger_type: Literal["inquiry_created", "inquiry_approved", "manual", "conversation_ended", "webhook"]
+    definition: dict[str, Any]
 
     @field_validator("name")
     @classmethod

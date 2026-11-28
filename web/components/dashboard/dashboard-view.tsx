@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ApiError, rihlaApi, type Analytics } from "@/lib/api";
 import { INQUIRY_STATUS_LABELS, INQUIRY_TYPE_LABELS, formatDateTime, formatTime, languageLabel } from "@/lib/labels";
 import { PendingApprovals } from "@/components/dashboard/pending-approvals";
+import { UsageWidget } from "@/components/dashboard/usage-widget";
 import { logout } from "@/lib/auth-client";
 import type { SessionOrganization } from "@/lib/auth";
 import { cn } from "@/lib/utils";
@@ -120,6 +121,8 @@ function Dashboard({ data, organization, organizations, userName, onRefresh, onL
           <Kpi label="Taux d'automatisation" value={`${Math.round(summary.automation_rate * 100)} %`} icon={Zap} />
           <Kpi label="Messages / conversation" value={String(summary.avg_messages_per_conversation)} icon={Sparkles} />
         </div>
+
+        <UsageWidget orgId={organization.id} role={organization.role} />
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Card>

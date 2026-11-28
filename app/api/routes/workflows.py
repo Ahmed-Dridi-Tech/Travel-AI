@@ -19,6 +19,7 @@ from app.schemas.workflows import (
     ApprovalOut,
     DecideRequest,
     DefinitionCreate,
+    DefinitionUpdate,
     DefinitionOut,
     ExecutionDetail,
     ExecutionOut,
@@ -29,7 +30,7 @@ from app.schemas.workflows import (
 from app.services import audit_service
 from app.services import workflow_engine as engine
 from app.services.errors import ConflictError, NotFoundError
-from app.services.workflow_graph import InvalidGraph, validate_graph
+from app.services.workflow_validator import validate_workflow_dag
 
 logger = logging.getLogger(__name__)
 
@@ -59,32 +60,45 @@ def _inquiry_summary(inquiry: Inquiry | None) -> InquirySummary | None:
 
 
 # ------------------------------------------------------------------ definitions
+def _check_graph(definition: dict) -> None:
+    """A broken graph is a 422 whose detail lists every problem (the visual builder shows each one), not a failed run later."""
+    errors = validate_workflow_dag(definition)
+    if errors:
+        raise HTTPException(422, errors)
+
+
+async def _next_version(db: AsyncSession, org_id: uuid.UUID, name: str) -> int:
+    latest = (
+        await db.execute(select(func.max(WorkflowDefinition.version)).where(WorkflowDefinition.organization_id == org_id, WorkflowDefinition.name == name))
+    ).scalar_one()
+    return (latest or 0) + 1
+
+
+async def _own_definition(db: AsyncSession, org_id: uuid.UUID, definition_id: uuid.UUID, *, for_update: bool = False) -> WorkflowDefinition:
+    stmt = select(WorkflowDefinition).where(WorkflowDefinition.id == definition_id, WorkflowDefinition.organization_id == org_id)
+    definition = (await db.execute(stmt.with_for_update() if for_update else stmt)).scalar_one_or_none()
+    if definition is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Workflow not found")  # another organization's workflow looks like no workflow
+    return definition
+
+
 @router.post("/definitions", response_model=DefinitionOut, status_code=status.HTTP_201_CREATED)
 async def create_definition(
     body: DefinitionCreate, member: Membership = Depends(admin_up), db: AsyncSession = Depends(get_db),
 ) -> DefinitionOut:
-    """Creates an active workflow. The graph is validated (known node types, every edge pointing at a node, one trigger): a broken
-    one is a 422 here, not a failed run later. A new definition with the name of an existing one is its next version."""
-    try:
-        validate_graph(body.definition)
-    except InvalidGraph as exc:
-        raise HTTPException(422, f"Invalid workflow: {exc}") from exc
-    latest = (
-        await db.execute(
-            select(func.max(WorkflowDefinition.version)).where(
-                WorkflowDefinition.organization_id == member.organization_id, WorkflowDefinition.name == body.name
-            )
-        )
-    ).scalar_one()
+    """Creates a workflow, `active` unless the body says `draft` (only an active one is triggered). The graph is validated (known node
+    types, every edge pointing at a node, one trigger, no loop, nothing unreachable...): a broken one is a 422 listing every problem. A
+    new definition with the name of an existing one is its next version."""
+    _check_graph(body.definition)
     definition = WorkflowDefinition(
         organization_id=member.organization_id, name=body.name, description=body.description, trigger_type=body.trigger_type,
-        version=(latest or 0) + 1, definition=body.definition, status="active", created_by=member.user_id,
+        version=await _next_version(db, member.organization_id, body.name), definition=body.definition, status=body.status, created_by=member.user_id,
     )
     db.add(definition)
     await db.flush()
     await audit_service.record(
         db, "workflow.definition.created", organization_id=member.organization_id, user_id=member.user_id,
-        resource_type="workflow_definition", resource_id=definition.id, payload={"name": body.name, "trigger": body.trigger_type},
+        resource_type="workflow_definition", resource_id=definition.id, payload={"name": body.name, "trigger": body.trigger_type, "status": body.status},
     )
     return DefinitionOut.model_validate(definition)
 
@@ -98,6 +112,67 @@ async def list_definitions(member: Membership = Depends(operator_up), db: AsyncS
         )
     ).scalars().all()
     return [DefinitionOut.model_validate(r) for r in rows]
+
+
+@router.get("/definitions/{definition_id}", response_model=DefinitionOut)
+async def get_definition(definition_id: uuid.UUID, member: Membership = Depends(operator_up), db: AsyncSession = Depends(get_db)) -> DefinitionOut:
+    return DefinitionOut.model_validate(await _own_definition(db, member.organization_id, definition_id))
+
+
+@router.put("/definitions/{definition_id}", response_model=DefinitionOut)
+async def update_definition(
+    definition_id: uuid.UUID, body: DefinitionUpdate, member: Membership = Depends(admin_up), db: AsyncSession = Depends(get_db),
+) -> DefinitionOut:
+    """Saves the builder's work. A **draft** is changed in place. An active (or archived) workflow is never edited under the runs that are
+    using it: saving it makes a new **draft** version (same name, next version number, the response carries its id) that goes live when
+    published."""
+    _check_graph(body.definition)
+    current = await _own_definition(db, member.organization_id, definition_id, for_update=True)
+    if current.status == "draft":
+        renamed = current.name != body.name
+        current.name, current.description, current.trigger_type, current.definition = body.name, body.description, body.trigger_type, body.definition
+        if renamed:
+            current.version = await _next_version(db, member.organization_id, body.name)
+        saved, action = current, "workflow.definition.updated"
+    else:
+        saved = WorkflowDefinition(
+            organization_id=member.organization_id, name=body.name, description=body.description, trigger_type=body.trigger_type,
+            version=await _next_version(db, member.organization_id, body.name), definition=body.definition, status="draft", created_by=member.user_id,
+        )
+        db.add(saved)
+        action = "workflow.definition.created"
+    await db.flush()
+    await audit_service.record(
+        db, action, organization_id=member.organization_id, user_id=member.user_id, resource_type="workflow_definition", resource_id=saved.id,
+        payload={"name": saved.name, "trigger": saved.trigger_type, "from": str(current.id)},
+    )
+    return DefinitionOut.model_validate(saved)
+
+
+@router.post("/definitions/{definition_id}/publish", response_model=DefinitionOut)
+async def publish_definition(definition_id: uuid.UUID, member: Membership = Depends(admin_up), db: AsyncSession = Depends(get_db)) -> DefinitionOut:
+    """Makes the workflow `active` (it is validated again) and archives the other active versions of the same name, so one name has one
+    live version. Runs already started keep going on the graph they read. Publishing an active workflow changes nothing."""
+    definition = await _own_definition(db, member.organization_id, definition_id, for_update=True)
+    _check_graph(definition.definition)
+    if definition.status != "active":
+        others = (
+            await db.execute(
+                select(WorkflowDefinition).where(
+                    WorkflowDefinition.organization_id == member.organization_id, WorkflowDefinition.name == definition.name,
+                    WorkflowDefinition.status == "active", WorkflowDefinition.id != definition.id,
+                )
+            )
+        ).scalars().all()
+        for other in others:
+            other.status = "archived"
+        definition.status = "active"
+        await db.flush()
+        await audit_service.record(
+            db, "workflow.definition.published", organization_id=member.organization_id, user_id=member.user_id,
+            resource_type="workflow_definition", resource_id=definition.id, payload={"name": definition.name, "archived": len(others)},
+        )
+    return DefinitionOut.model_validate(definition)
 
 
 # ------------------------------------------------------------------ executions

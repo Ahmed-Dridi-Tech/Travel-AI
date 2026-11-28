@@ -17,6 +17,6 @@ class Organization(UUIDMixin, TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(100))
     slug: Mapped[str] = mapped_column(String(50), unique=True, index=True)  # url-safe, e.g. "nexusvoice-travel"
     industry: Mapped[str] = mapped_column(String(32), default="travel", server_default=text("'travel'"))  # travel | medical | realestate
-    plan: Mapped[str] = mapped_column(String(32), default="starter", server_default=text("'starter'"))  # starter | growth | business | enterprise
+    plan: Mapped[str] = mapped_column(String(32), default="free", server_default=text("'free'"))  # free | starter | pro (BillingService.PLAN_LIMITS; an unknown name counts as free)
     status: Mapped[str] = mapped_column(String(16), default="active", server_default=text("'active'"))  # active | suspended | deleted
     settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))

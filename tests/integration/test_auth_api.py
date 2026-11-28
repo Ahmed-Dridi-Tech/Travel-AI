@@ -24,7 +24,7 @@ async def test_register_creates_user_organization_and_owner_membership(api: http
     assert body["token_type"] == "bearer" and body["access_token"] and body["refresh_token"]
     assert body["user"]["email"] == email and body["user"]["full_name"] == "Sarra B"
     assert body["organization"]["name"] == org_name and body["organization"]["industry"] == "travel"
-    assert body["organization"]["plan"] == "starter" and body["organization"]["status"] == "active"
+    assert body["organization"]["plan"] == "free" and body["organization"]["status"] == "active"
     user = (await db_session.execute(select(User).where(User.email == email))).scalar_one()
     membership = (await db_session.execute(select(Membership).where(Membership.user_id == user.id))).scalar_one()
     assert str(membership.organization_id) == body["organization"]["id"] and membership.role == "owner"

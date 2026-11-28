@@ -1,6 +1,6 @@
 "use client";
 
-import { Workflow } from "lucide-react";
+import { Pencil, Plus, Workflow } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
@@ -60,11 +60,18 @@ export function WorkflowsView({ orgId, role }: { orgId: string; role: string }) 
   return (
     <div className="h-full overflow-y-auto px-4 py-6 md:px-8">
       <div className="mx-auto max-w-5xl space-y-5">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
-            <Workflow className="h-6 w-6 text-primary" /> Workflows
-          </h1>
-          <p className="text-sm text-muted-foreground">Les parcours automatiques de l&apos;agence : ce qui s&apos;est passé, et ce qui attend une décision.</p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="flex items-center gap-2 text-2xl font-semibold tracking-tight">
+              <Workflow className="h-6 w-6 text-primary" /> Workflows
+            </h1>
+            <p className="text-sm text-muted-foreground">Les parcours automatiques de l&apos;agence : ce qui s&apos;est passé, et ce qui attend une décision.</p>
+          </div>
+          {allowed && atLeast(role, "admin") && (
+            <Link href="/dashboard/workflows/builder/new" className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-primary/90">
+              <Plus className="h-4 w-4" /> Nouveau workflow
+            </Link>
+          )}
         </div>
 
         {!allowed && (
@@ -113,6 +120,13 @@ export function WorkflowsView({ orgId, role }: { orgId: string; role: string }) 
                         <p className="text-xs text-muted-foreground">
                           Déclencheur : <span className="font-medium text-foreground">{d.trigger_type}</span> · version {d.version}
                         </p>
+                        <Link
+                          href={`/dashboard/workflows/builder/${d.id}`}
+                          className="inline-flex items-center gap-1.5 pt-1 text-sm font-medium text-primary hover:underline"
+                          data-testid="visual-builder-link"
+                        >
+                          <Pencil className="h-3.5 w-3.5" /> Éditeur visuel
+                        </Link>
                       </CardContent>
                     </Card>
                   );

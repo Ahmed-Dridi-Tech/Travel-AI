@@ -30,6 +30,7 @@ from app.schemas.workflows import InquirySummary
 from app.services import audit_service, conversation_service
 from app.services.conversation_service import ConversationFilters
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
+from app.services.sla_service import SLAService
 
 router = APIRouter(prefix="/organizations/{org_id}", tags=["inbox"])
 
@@ -232,3 +233,14 @@ async def customer_timeline(key: str, member: Membership = Depends(operator_up),
     entries = await conversation_service.customer_timeline(db, member.organization_id, key)
     outs = await _outs(db, [c for c, _, _ in entries])
     return [TimelineEntry(conversation=out, inquiry=_inquiry_summary(inquiry), message_count=count) for out, (_, inquiry, count) in zip(outs, entries)]
+
+
+@router.get("/sla/overdue")
+async def overdue_conversations(
+    limit: int = Query(50, ge=1, le=200), member: Membership = Depends(operator_up), db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """The conversations whose SLA has passed and that nobody has resolved, the longest overdue first (`conversations`, at most `limit`),
+    and how many there are in all (`count`). The deadline comes from the priority: urgent 1 h, high 2 h, normal 8 h, low 24 h."""
+    count = await SLAService.get_overdue_count(db, member.organization_id)
+    rows = await SLAService.get_overdue_conversations(db, member.organization_id, limit)
+    return {"count": count, "conversations": [item.model_dump(mode="json") for item in await _outs(db, rows)]}

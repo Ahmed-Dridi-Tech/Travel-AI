@@ -11,7 +11,7 @@ export interface WorkflowDefinition {
   trigger_type: string;
   version: number;
   status: "draft" | "active" | "archived";
-  definition: { nodes: unknown };
+  definition: Record<string, unknown>;
   created_at: string;
 }
 
@@ -95,8 +95,37 @@ export function workflowProblem(error: unknown, fallback: string): string {
   return fallback;
 }
 
+export type TriggerType = "inquiry_created" | "inquiry_approved" | "manual" | "conversation_ended" | "webhook";
+
+export interface DefinitionInput {
+  name: string;
+  description?: string | null;
+  trigger_type: TriggerType;
+  definition: Record<string, unknown>;
+}
+
+const json = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+/** The messages of a refused workflow: the API lists every problem of a broken graph (422), one sentence each. */
+export function graphProblems(error: unknown): string[] {
+  if (!(error instanceof ApiError) || error.status !== 422) return [];
+  const detail = error.detail;
+  if (Array.isArray(detail)) return detail.map((d) => (typeof d === "string" ? d : (d as { msg?: string }).msg ?? "Valeur refusée"));
+  return typeof detail === "string" ? [detail] : [];
+}
+
 export const workflowsApi = {
   listDefinitions: (orgId: string) => request<WorkflowDefinition[]>(`${base(orgId)}/definitions`),
+  getDefinition: (orgId: string, id: string) => request<WorkflowDefinition>(`${base(orgId)}/definitions/${id}`),
+  createDefinition: (orgId: string, body: DefinitionInput, status: "draft" | "active" = "draft") =>
+    request<WorkflowDefinition>(`${base(orgId)}/definitions`, json("POST", { ...body, status })),
+  /** A draft is changed in place; an active workflow comes back as a NEW draft version (a different id). */
+  updateDefinition: (orgId: string, id: string, body: DefinitionInput) => request<WorkflowDefinition>(`${base(orgId)}/definitions/${id}`, json("PUT", body)),
+  publishDefinition: (orgId: string, id: string) => request<WorkflowDefinition>(`${base(orgId)}/definitions/${id}/publish`, json("POST")),
   listExecutions: (orgId: string, status?: ExecutionStatus) =>
     request<Execution[]>(`${base(orgId)}/executions?limit=50${status ? `&status=${status}` : ""}`),
   getExecution: (orgId: string, id: string) => request<ExecutionDetail>(`${base(orgId)}/executions/${id}`),

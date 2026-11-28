@@ -48,6 +48,8 @@ def test_all_tables_registered() -> None:  # five original tables + five each fo
         "workflow_steps",
         "workflow_approvals",
         "outbox_events",
+        "usage_events",
+        "usage_summaries",
     }
 
 

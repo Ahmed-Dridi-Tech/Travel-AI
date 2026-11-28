@@ -1,7 +1,61 @@
 # Rihla — Project Status
 
-**As of:** 2026-11-28 · **Current phase:** Phase 5 complete (integrations + industry packs) → next: Phase 6, Visual Workflow Builder, Usage Metering, Production Monitoring
-**Branch:** `main` · Phase 5 = 1 commit (`git log --oneline`), not pushed
+**As of:** 2026-11-28 · **Current phase:** Phase 6 complete (visual workflow builder, usage metering, billing plans, SLA alerting) → next: Phase 7, Deployment + hard billing enforcement
+**Branch:** `main` · Phase 6 = 1 commit (`git log --oneline`), not pushed
+
+## Tests
+`pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1718 collected → 1717 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
+- Before Phase 6: 1550. Phase 6 added **168** in `tests/test_phase6.py`: the graph validator (every rule of the brief, both graph shapes, the engine's own graphs, long chains, "text that looks like code is only data"), the draft / save / publish routes (roles, organization scoping, a live workflow never edited under its runs), usage metering (`record` inserts and upserts, never raises even with a broken session or a foreign-key error, what a chat turn / a WhatsApp send / a workflow run records), the usage routes (shape, period, roles, the admin-only log), plan limits (under / at / over / unlimited, resources, the soft check only logs), and SLA (deadline per priority, overdue count and list, resolved/closed excluded, the route and its roles).
+- Existing tests edited for legitimate changes only: the 422 of a broken workflow is now a list of messages (`test_phase3.py`), a new organization's plan is `free` (`test_auth_api.py`), and the table list (`test_models.py`).
+- Migration `a9f1c3e5b7d2` (usage tables + `free` as the plan default): round trip proven, `alembic check` clean. Head = `a9f1c3e5b7d2`.
+- Frontend: `tsc`, `next lint` and `next build` clean. The builder's canvas ⇄ definition conversion was run on its own (compiled and executed with node): a canvas with every kind of node produces a graph the **real** validator accepts, and the API's own graphs (both shapes, including the built-in approval flow) load, convert back and still validate.
+- Gaps: **the React Flow builder has not been driven in a browser** (drag and drop, connecting handles, the panel, toasts); no frontend unit tests; the pgvector path (Phase 2) has still never run on a real pgvector.
+
+## What Phase 6 delivered
+- **DAG validator** (`app/services/workflow_validator.py`): `validate_workflow_dag(definition) -> list[str]` (every problem at once) and `WorkflowValidationError`. Known node types, one trigger, every edge pointing at a node, condition and approval branches, a known action on each action node, a delay that waits, approval timeouts, no loop (iterative DFS, the loop path is named), no node that can never run, an end reachable from the start, at most 100 nodes. Validation only: the definition is read as data, never executed.
+- **Workflow routes the builder needs:** `POST /definitions` (now `status: draft|active`), `GET /definitions/{id}`, `PUT /definitions/{id}` (a draft in place; an active workflow becomes a new draft version), `POST /definitions/{id}/publish` (archives the previous active version of that name). A broken graph is a 422 whose `detail` lists every problem.
+- **Visual builder** (`/dashboard/workflows/builder/{id|new}`, React Flow `@xyflow/react`): 280 px palette (trigger, condition, action, approval, delay, calendar, end; drag or click), canvas, a 320 px sliding config panel per node type, toolbar (back, name, Save draft, Publish, Show JSON), toasts (one per validation error), canvas ⇄ DAG conversion in `web/lib/workflow-graph.ts`, left-to-right layout on load, read-only for non-admins, "Éditeur visuel" link on each workflow and a "Nouveau workflow" button. The JSON is in the page but hidden until "Afficher le JSON" (editable, with an apply button).
+- **Usage metering:** `UsageEvent` (log) and `UsageSummary` (month totals, unique per org / year / month / type, `BIGINT`), `UsageService.record` (one savepoint, `INSERT … ON CONFLICT DO UPDATE`, never raises), `get_monthly_summary`, `get_current_month_summary`. Recorded: input and output tokens and one API call per chat turn (in the orchestrator, so voice calls count too), one `whatsapp_message` per delivered outbox message, one `workflow_execution` per run created.
+- **Billing plans** (`BillingService`): `PLAN_LIMITS` free / starter / pro exactly as briefed, `get_plan_limits` (unknown plan = free), `check_limit`, `get_usage_report` (used / limit / pct, plus agents, knowledge bases and team members counted live). **Soft enforcement:** each chat turn checks `api_call` and logs a warning when over; nothing is refused.
+- **Usage routes:** `GET /usage?year=&month=` (operator+), `GET /usage/events` (admin only).
+- **SLA:** `SLAService.set_sla` on conversation creation and on every priority change (urgent 1 h, high 2 h, normal 8 h, low 24 h), `get_overdue_count`, `get_overdue_conversations`, `GET /sla/overdue` (operator+).
+- **Dashboard:** `UsageWidget` (bars green < 70 %, yellow 70–90 %, red > 90 %) on the overview; a red overdue badge on the **Boîte de réception** tab and in the inbox header, refreshed every 60 s.
+- **Supporting changes:** `ApiError` now keeps the API's `detail`; the `/api/org` proxy relays `PUT` and the `usage` and `sla` resources.
+
+## Deviations from the Phase 6 brief (and why)
+| Brief | Done | Why |
+|---|---|---|
+| DAG keys `next`, `true_next` / `false_next`, `duration_seconds`, `approval_field`; `create_calendar_event` as a node type | the engine's real format: node list (or keyed) with `next`, `on_true` / `on_false`, `on_approved` / `on_rejected` / `on_timeout`, `params.seconds`; calendar is an **action** | what the engine runs is what must be valid; `approval_field` does not exist in the engine, so it is not required. Both shapes of `workflow_graph` are accepted |
+| "workflow create and update routes" | create existed; **added** get-by-id, `PUT` and `publish` | there was no update or publish route; draft / publish needed them |
+| Update edits the workflow | an **active** workflow is saved as a new **draft version** | `trigger_workflow` / the engine read the definition at run time: editing it in place would change runs in flight |
+| `web/app/dashboard/workflows/[workflowId]/builder/page.tsx` | `…/workflows/builder/[workflowId]/page.tsx` | the folder `[executionId]` already exists at that level: Next.js refuses two different parameter names there |
+| Trigger select: inquiry_created / manual / schedule | the five triggers the API accepts (no `schedule`) | there is no scheduler; `schedule` would be a 422 |
+| Toast component | a small toast stack in the builder | the project has no toast library; none added |
+| `Organization.plan` "add column, default free" | the column existed (default `starter`); default changed to `free`; **existing organizations keep their value** | changing the default is what protects new organizations; rewriting existing rows is a decision for you (see limitations) |
+| SLA hours high / medium / low | urgent 1 h, high 2 h, **normal** 8 h, low 24 h | the inbox's priorities are low / normal / high / urgent; `medium` is accepted as another name for normal |
+| `POST /conversations/{id}/priority` | the existing `PATCH`, which now resets the deadline | the route already existed |
+| Record usage in the chat endpoint, `response.usage.*` | recorded in the **orchestrator** from `LLMResponse.input_tokens / output_tokens` | covers chat, the voice agent and tests with one hook; a reply with no model call records the call but no tokens |
+| SLA badge "in the sidebar next to Boîte de réception" | on the dashboard tab bar, where the inbox link is | the sidebar has no inbox item |
+| (not in brief) | `UsageEvent.extra` is the `metadata` column (SQLAlchemy reserves the name) | same convention as the inbox |
+
+## Known limitations
+| Sev | Item |
+|---|---|
+| High | **Existing organizations keep their old plan value.** Before Phase 6 the column defaulted to `starter`: the demo organization (the only one in the local database) says `starter` and gets the starter limits. Any deployed database would be the same for the organizations created before this migration. Decide whether to set them to `free` |
+| Med | **Billing is soft**: limits are reported and a warning is logged; nothing is refused. Hard enforcement and the upgrade prompt are Phase 7. Only `api_call` is checked per turn |
+| Med | **The React Flow builder is not browser-tested** (build, types, lint and the conversion logic are) |
+| Med | **Google Calendar is still a stub**; `CLINIC_*` are still global; no real-time push |
+| Med | Usage is recorded in the caller's transaction (in a savepoint): if the caller rolls back the whole request, its usage is lost. A crash between the model call and the commit loses that turn's count |
+| Low | Conversations created before Phase 6 have no `sla_due_at` and are never overdue; a customer reply does not restart the SLA clock; no notification beyond the badge |
+| Low | The usage report is by UTC month; there is no history page and no usage UI for the event log |
+| Low | The builder keeps one link per way out; it does not lay out new nodes automatically, and an unknown node type in a stored graph is reported and would be lost on save |
+
+## Next
+**Phase 7 — Deployment (Railway + Vercel), hard billing enforcement, per-org clinic config, real-time push (SSE or WebSocket).** Before it: create the remote/CI items listed in earlier phases, and decide the plan of the organizations that exist.
+
+---
+
+# Phase 5 (kept for reference)
 
 ## Tests
 `pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1550 collected → 1549 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
