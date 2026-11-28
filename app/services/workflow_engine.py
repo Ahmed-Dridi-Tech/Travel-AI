@@ -41,6 +41,7 @@ from app.database.models import (
 )
 from app.database.models.base import utcnow
 from app.services import workflow_actions
+from app.services.billing_service import BillingService, UsageLimitExceeded
 from app.services.errors import ConflictError, NotFoundError
 from app.services.usage_service import UsageService
 from app.services.workflow_actions import PermanentError
@@ -56,6 +57,10 @@ MAX_NODES_PER_RUN = 200  # a graph that loops forever stops here instead of spin
 PENDING_RUNS_KEY = "workflow_runs_to_start"  # session.info: executions created in this transaction, started once it is committed
 
 AWAITING = (InquiryStatusEnum.PENDING_APPROVAL, InquiryStatusEnum.PENDING)
+
+
+class WorkflowLimitError(Exception):
+    """The organization has used up the workflow runs of its plan this month. The message names the limit that was hit, never the numbers."""
 
 
 def _now() -> datetime:
@@ -233,6 +238,10 @@ async def trigger_workflow(
     ).scalar_one_or_none()
     if definition is None:
         return None
+    try:
+        await BillingService.enforce_limit(db, org_id, "workflow_execution")  # before the run exists, not after
+    except UsageLimitExceeded as exc:
+        raise WorkflowLimitError(f"Workflow limit exceeded: {exc}") from exc
     try:
         first = first_node_id(definition.definition)
     except (StopIteration, KeyError, TypeError):  # a broken definition: the run fails with a clear message instead

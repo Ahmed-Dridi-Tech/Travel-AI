@@ -13,6 +13,8 @@ const TABS = [
   { href: "/dashboard/inbox", label: "Boîte de réception", exact: false },
   { href: "/dashboard/tasks", label: "Tâches", exact: false },
   { href: "/dashboard/workflows", label: "Workflows", exact: false },
+  { href: "/dashboard/billing", label: "Facturation", exact: false },
+  { href: "/dashboard/settings", label: "Paramètres", exact: false },
 ];
 
 /** Overview / agents / knowledge / inbox / tasks / workflows, above every dashboard page. `orgId` (null for a role that cannot read the
@@ -21,7 +23,7 @@ export function DashboardTabs({ orgId = null }: { orgId?: string | null }) {
   const pathname = usePathname();
   const overdue = useOverdueCount(orgId);
   return (
-    <nav className="flex shrink-0 gap-1 border-b bg-white/90 px-4 md:px-8" aria-label="Sections du tableau de bord">
+    <nav className="flex shrink-0 gap-1 overflow-x-auto border-b bg-white/90 px-4 md:px-8" aria-label="Sections du tableau de bord">
       {TABS.map((tab) => {
         const active = tab.exact ? pathname === tab.href : pathname.startsWith(tab.href);
         return (
@@ -30,7 +32,7 @@ export function DashboardTabs({ orgId = null }: { orgId?: string | null }) {
             href={tab.href}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
+              "shrink-0 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors",
               active ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >

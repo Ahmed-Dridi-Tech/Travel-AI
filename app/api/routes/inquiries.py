@@ -140,6 +140,8 @@ async def _start_approved_workflow(db: AsyncSession, ctx: OrgContext, inquiry: I
             await engine.trigger_workflow(db, ctx.org_id, "inquiry_approved", payload, f"inquiry_approved:{inquiry.id}", inquiry.id)
         await db.commit()
         engine.start_pending_runs(db)
+    except engine.WorkflowLimitError as exc:
+        logger.warning("Inquiry %s approved without its workflow: %s", inquiry.id, exc)
     except Exception:  # noqa: BLE001
         logger.exception("Could not start the inquiry_approved workflow")
 

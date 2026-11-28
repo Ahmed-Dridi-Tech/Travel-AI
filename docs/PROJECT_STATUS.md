@@ -1,7 +1,65 @@
 # Rihla — Project Status
 
-**As of:** 2026-11-28 · **Current phase:** Phase 6 complete (visual workflow builder, usage metering, billing plans, SLA alerting) → next: Phase 7, Deployment + hard billing enforcement
-**Branch:** `main` · Phase 6 = 1 commit (`git log --oneline`), not pushed
+**As of:** 2026-11-28 · **Current phase:** Phase 7 complete (deploy config, hard billing, per-org clinic details, real-time push) → next: Phase 8, Redis pub/sub for SSE, pgvector in production, LiveKit voice polish, analytics dashboard
+**Branch:** `main` · Phase 7 = 1 commit (`git log --oneline`), not pushed. **Nothing has been deployed**: the files and `docs/DEPLOYMENT.md` are ready for when the agency meeting confirms it.
+
+## Tests
+`pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1818 collected → 1817 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
+- Before Phase 7: 1718. Phase 7 added **100** in `tests/test_phase7.py`: the deploy files (Dockerfile, `railway.toml`, `.dockerignore`, no secret copied), hard billing (chat 429 and its exact body, a real limit hit one call after the last allowed one, per-organization and per-plan, WhatsApp skipped and marked failed while other organizations' messages still go, a workflow refused before it exists), `GET /billing`, the clinic details (routes, roles, scoping, audit, the three-level fallback, the assistant answering with each organization's own hours), the event bus, the SSE route (headers, `?token=` checked like any token, roles, cap), and every event the inbox publishes.
+- Existing tests edited for legitimate changes only: the Phase 6 "enforcement is a TODO" docstring test, and the Phase 0 `railway.json` test, which now describes `railway.toml`.
+- Migration `b1c2d3e4f5a6` (five nullable clinic columns on `organizations`): round trip proven, `alembic check` clean. Head = `b1c2d3e4f5a6`.
+- Frontend: `tsc`, `next lint`, `next build` clean.
+- **Run for real:** the app under uvicorn with a real HTTP stream (the test client cannot hold a stream open): `401` without a token, `401` for a bad `?token=`, `200 text/event-stream` with it, `: connected` first, an event published in the process arrived while another organization's did not, a keepalive followed, and the subscriber was gone after the client left. The throwaway account was removed.
+- Gaps: **no Docker here, so the image has not been built** (the Dockerfile follows the repo's existing lean install; `requirements.txt` is what the lean-boot test already proves); the React Flow builder (Phase 6) and the new pages (billing, settings, clinic) have not been driven in a browser; no frontend unit tests.
+
+## What Phase 7 delivered
+- **Deployment files:** `Dockerfile` (Python 3.10.11, `requirements.txt`, migrations then `uvicorn` on `$PORT`), `railway.toml` (Dockerfile builder, `/health`, restart on failure ×3; it replaces `railway.json`), `.dockerignore` (no `.env*`, tests, docs, `web/`, models; the destination gazetteer stays in), `docs/DEPLOYMENT.md` (Railway, Vercel, the real variable names, first user, plans, a pre-launch checklist). `/health` already existed.
+- **Hard billing:** `BillingService.enforce_limit` (before the work; a failure of the check itself lets the work through and logs). Chat answers **429** `usage_limit_exceeded` with a dashboard path to upgrade and no usage numbers; an over-limit WhatsApp message is not sent and its outbox event fails at once with `usage_limit_exceeded` (no retries, the other events carry on); `trigger_workflow` raises `WorkflowLimitError` before creating the run, and its callers keep the customer's request or the approval and log a warning. `UsageService.record` is unchanged: it still never raises.
+- **`GET /billing`:** plan, limits, this month's usage, the next plan up, and the limits of every plan. Dashboard **Facturation** page (plan card, usage bars, the three tiers, "Mettre à niveau" opens an e-mail to contact@nexusvoice.ai) and a "Limite atteinte" toast whenever a dashboard request gets that 429.
+- **Per-organization clinic details:** five nullable columns on `organizations`, `GET` / `PATCH /clinic-config` (operator reads, admin changes, partial, blank = NULL, audited by field name), `get_clinic_info` reads organization value → `CLINIC_*` environment → "Non configuré" per field. Dashboard **Paramètres** (new index) → **Clinique** form.
+- **Real-time push:** `EventBus` (in-process, per organization, bounded queues, non-blocking publish that never raises, a cap of 50 streams per organization), `GET /events/stream` (operator+, `Authorization` header or `?token=`, keepalive every 15 s), and events published by the inbox service: `conversation.created`, `message.received` (also for each chat turn mirrored into the inbox), `conversation.assigned`, `conversation.resolved`, `conversation.taken_over`. The inbox refreshes at once on an event (and shows "Nouvelle conversation de …"); its polling stays as the safety net.
+
+## Deviations from the Phase 7 brief (and why)
+| Brief | Done | Why |
+|---|---|---|
+| Create `Dockerfile` "if it does not exist" | one existed (Python 3.11, `pip install -e .`, no migrations): **replaced** | the brief's version, adapted below |
+| Dockerfile downloads spaCy models | **left out** | `requirements.txt` has no spaCy (the lean image is deliberate: `USE_MOCK_NLP=true`), so the download would only fail silently |
+| `railway.toml` | created, and **`railway.json` removed**; the Phase 0 test that pinned it was rewritten | two Railway configs would be two sources of truth |
+| `.dockerignore` as listed | plus the `data/` subfolders that are not needed; `data/` itself is **not** ignored | the old file excluded all of `data/`, which would have dropped `destinations_gazetteer.json` that the API reads at run time |
+| `/health` "add if missing" | already there (richer: database status) | kept |
+| `ALLOWED_ORIGINS` | `CORS_ORIGINS` in the guide | the variable the app reads |
+| Chat enforcement "before calling the LLM" | at the top of `POST /chat`, before the orchestrator (so before NLP too) | the cheapest place |
+| WhatsApp: "mark failed, return, do not raise" | `enforce_limit` raises inside the handler and `_deliver` marks the event failed without retrying | same outcome (no retries, loop unaffected), one place for the failure bookkeeping |
+| `GET /billing` body | the briefed fields **plus `plans`** (every tier's limits) | so the billing page compares tiers without copying the numbers into the frontend |
+| Clinic: pass "organization" in the tool context | the registry loads the organization's five fields and passes `context["clinic"]` | the tool should not need an ORM object; it reads only that organization's row |
+| EventBus: a full queue marks the subscriber dead | the **event** is dropped, the subscriber stays | removing it would silence the stream while the connection looks open |
+| EventBus: `discard` on a list | `remove` with a guard | lists have no `discard` |
+| (not in the brief) | cap of 50 open streams per organization | one tenant cannot hold unlimited connections open |
+| SSE client reads `localStorage.access_token` and sends `?token=` | the browser opens `/api/events/{org}` on the Next app, which opens the API stream with the Bearer token from the httpOnly cookie | the app keeps no token where a script can read it. The API still accepts `?token=` (validated like any token) for other clients. Hook is `web/lib/use-org-events.ts` (the project's convention), not `web/hooks/` |
+| Inbox: prepend / append the new item | an event triggers a short debounced reload | events are published before the request commits; reloading a moment later shows committed data (and covers the rest: previews, order, status) |
+| "Link from /dashboard/settings (read it first)" | there was no settings page: a small index was created (Clinique, Facturation); tabs **Facturation** and **Paramètres** added | |
+| "Show a toast on any 429" | only the plan-limit 429 (`usage_limit_exceeded`), and only inside the dashboard | the sign-in rate limit also answers 429, and a customer using the public chat must never be told to upgrade |
+| Publish `message.received` from `add_message` | also for the chat turns mirrored in (that is where a customer's message comes from); the first copy into a new conversation is silent | otherwise the main case (the customer writes) would not be pushed |
+
+## Known limitations
+| Sev | Item |
+|---|---|
+| High | **The event bus is in the API process.** Run one instance; with two, a dashboard sees only the events of the instance it is connected to (Phase 8: Redis pub/sub). The outbox processor also runs in the process |
+| Med | **The demo organization's quota is shared with the public chat** (`ALLOW_UNAUTHENTICATED_CHAT=true`): anyone can use up its monthly calls and the chat then answers 429. Set it to `false` in a real deployment |
+| Med | **The image has not been built and nothing is deployed.** `USE_MOCK_NLP=true` means the weaker mock NLP in production unless an image with the `nlp` extra and the models is built |
+| Med | Events are published before the transaction commits; a client that fetches the instant it hears one could see old data (the dashboard waits 400 ms). If a request rolls back after publishing, the event was a false alarm |
+| Med | A Vercel function cannot keep the stream open forever: it is cut about every 5 minutes and reconnects (polling covers the gap) |
+| Med | Plan changes are manual (`UPDATE organizations SET plan = …`); the upgrade button is an e-mail. No payment, no invoices |
+| Low | Voice calls through the local brain are only softly checked (a warning); calls through the chat API are enforced |
+| Low | Google Calendar is still a stub; BuzzBip is untested against the real API; the React Flow builder and the new pages have not been driven in a browser |
+| Low | The access token's one-hour life ends a stream's authorization only at reconnect (the check is at connect time) |
+
+## Next
+**Phase 8 — Redis pub/sub for the event bus (several instances), pgvector in production, LiveKit voice integration polish, analytics dashboard.**
+
+---
+
+# Phase 6 (kept for reference)
 
 ## Tests
 `pytest tests/` (Python 3.10.11, real local PostgreSQL, rolled-back transactions): **1718 collected → 1717 passed · 0 failed · 1 skipped** (`live_amadeus`, needs real keys).
@@ -41,7 +99,7 @@
 ## Known limitations
 | Sev | Item |
 |---|---|
-| High | **Existing organizations keep their old plan value.** Before Phase 6 the column defaulted to `starter`: the demo organization (the only one in the local database) says `starter` and gets the starter limits. Any deployed database would be the same for the organizations created before this migration. Decide whether to set them to `free` |
+| High | **Existing organizations keep their old plan value.** Before Phase 6 the column defaulted to `starter`: the demo organization (the only one in the local database) says `starter` and gets the starter limits. Any deployed database would be the same for the organizations created before this migration. **Decided (Phase 7): they stay `starter`**: the demo organization should have generous limits for demos |
 | Med | **Billing is soft**: limits are reported and a warning is logged; nothing is refused. Hard enforcement and the upgrade prompt are Phase 7. Only `api_call` is checked per turn |
 | Med | **The React Flow builder is not browser-tested** (build, types, lint and the conversion logic are) |
 | Med | **Google Calendar is still a stub**; `CLINIC_*` are still global; no real-time push |

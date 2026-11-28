@@ -25,6 +25,7 @@ from app.core.config import get_settings
 from app.database.models import OutboxEvent
 from app.database.models.base import utcnow
 from app.services import workflow_engine as engine
+from app.services.billing_service import UsageLimitExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +112,11 @@ class OutboxProcessor:
             if handler is None:
                 raise LookupError(f"no handler for event type {event.event_type!r}")
             await handler(db, event)
+        except UsageLimitExceeded as exc:  # the plan is used up: waiting does not help, so no retries; the other events carry on
+            event.attempt_count += 1
+            event.status, event.last_error = "failed", "usage_limit_exceeded"
+            logger.warning("WhatsApp limit exceeded for org %s, skipping event %s (%s)", event.organization_id, event.id, exc.event_type)
+            return
         except Exception as exc:  # noqa: BLE001 - recorded on the event, retried or given up
             event.attempt_count += 1
             event.last_error = f"{type(exc).__name__}: {exc}"[:500]
@@ -130,7 +136,9 @@ class OutboxProcessor:
         otherwise it is the template `template` with `variables`. Any provider error (or an unknown provider) fails the event, which the
         loop above retries with a back-off and finally gives up on."""
         from app.integrations.whatsapp_providers import get_whatsapp_provider
+        from app.services.billing_service import BillingService
 
+        await BillingService.enforce_limit(db, event.organization_id, "whatsapp_message")  # UsageLimitExceeded: see _deliver
         payload = event.payload or {}
         phone = payload.get("phone")
         if not phone:

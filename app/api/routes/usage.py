@@ -62,7 +62,7 @@ async def get_usage(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """The month's usage against the organization's plan (default: the current UTC month): used, limit (-1 = unlimited) and percentage
-    for each metered kind, and the same for agents, knowledge bases and team members. The limits are reported, not enforced yet."""
+    for each metered kind, and the same for agents, knowledge bases and team members."""
     org = await db.get(Organization, member.organization_id)
     if org is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
@@ -70,6 +70,26 @@ async def get_usage(
         now = datetime.now(timezone.utc)
         year, month = year or now.year, month or now.month
     return await BillingService.get_usage_report(db, member.organization_id, org.plan, year, month)
+
+
+class BillingOut(BaseModel):
+    plan: str
+    limits: dict[str, int] = Field(description="-1 = unlimited")
+    usage: dict[str, int] = Field(description="this month, per metered kind")
+    upgrade_available: bool
+    upgrade_to: str | None
+    upgrade_url: str = Field(description="a path of the dashboard")
+    plans: dict[str, dict[str, int]] = Field(description="the limits of every plan, by plan name")
+
+
+@router.get("/billing", response_model=BillingOut)
+async def get_billing(member: Membership = Depends(operator_up), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """The organization's plan, its limits, this month's usage, and the plan it can move to. Limits are enforced: at the limit, chat
+    answers 429, WhatsApp messages are not sent and workflows do not start."""
+    org = await db.get(Organization, member.organization_id)
+    if org is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
+    return await BillingService.get_billing_summary(db, member.organization_id, org.plan)
 
 
 @router.get("/usage/events", response_model=UsageEventPage)

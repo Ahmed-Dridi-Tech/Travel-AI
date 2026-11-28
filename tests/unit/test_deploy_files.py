@@ -40,11 +40,16 @@ def test_frontend_requirements() -> None:
 
 
 def test_railway_config() -> None:
-    config = json.loads((PROJECT_ROOT / "railway.json").read_text(encoding="utf-8"))
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.10
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    config = tomllib.loads((PROJECT_ROOT / "railway.toml").read_text(encoding="utf-8"))  # Phase 7: the Dockerfile builder replaced railway.json
     deploy = config["deploy"]
-    assert config["build"]["builder"] == "NIXPACKS"
+    assert config["build"]["builder"] == "dockerfile"
     assert deploy["healthcheckPath"] == "/health"
-    assert deploy["preDeployCommand"] == ["alembic upgrade head"]  # Railway has no Procfile "release" phase
+    assert deploy["startCommand"].startswith("alembic upgrade head && ")  # Railway has no Procfile "release" phase: migrate, then serve
     assert "$PORT" in deploy["startCommand"] and "app.main:app" in deploy["startCommand"]
 
 

@@ -10,7 +10,7 @@ import {
 } from "@/lib/session-cookies";
 
 // Protects the dashboard and the routes behind it. The chat ("/") stays open: without a login it is the demo organization.
-export const config = { matcher: ["/dashboard/:path*", "/api/analytics", "/api/inquiries/:path*", "/api/org/:path*"] };
+export const config = { matcher: ["/dashboard/:path*", "/api/analytics", "/api/inquiries/:path*", "/api/org/:path*", "/api/events/:path*"] };
 
 /** The Cookie header with one cookie set to a new value (the forwarded request must see the renewed access token). */
 function withCookie(header: string | null, name: string, value: string): string {

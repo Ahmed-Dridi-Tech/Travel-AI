@@ -224,8 +224,11 @@ async def _start_workflow(db: Any, org_id: uuid.UUID, inquiry: Any, intent: str,
         }
         async with db.begin_nested():
             await workflow_engine.trigger_workflow(db, org_id, "inquiry_created", payload, f"inquiry_created:{inquiry.id}", inquiry.id)
-    except Exception:  # noqa: BLE001 - the customer's request is recorded whatever happens to the workflow
-        logger.exception("Could not start the inquiry workflow")
+    except Exception as exc:  # noqa: BLE001 - the customer's request is recorded whatever happens to the workflow
+        if type(exc).__name__ == "WorkflowLimitError":
+            logger.warning("Inquiry %s recorded without its workflow: %s", inquiry.id, exc)
+        else:
+            logger.exception("Could not start the inquiry workflow")
 
 
 async def _open_inbox_conversation(db: Any, org_id: uuid.UUID, inquiry: Any) -> None:
@@ -366,17 +369,24 @@ class ToolRegistry:
         elif tool == "book_appointment":
             result = await self._book_appointment(entities, conversation_id, db, message, language, contact, resume, org_id, enabled_tools)
         elif tool in ("triage_symptoms", "get_emergency_numbers", "get_clinic_info"):
-            result = await self._healthcare_answer(tool, message, language)
+            result = await self._healthcare_answer(tool, message, language, db, org_id)
         else:
             result = self._get_faq_answer(message)
         return result
 
     # ------------------------------------------------------------------ healthcare pack
-    async def _healthcare_answer(self, tool: str, message: str, language: str) -> ToolResult:
+    async def _healthcare_answer(self, tool: str, message: str, language: str, db: Any = None, org_id: uuid.UUID | None = None) -> ToolResult:
         """Triage, emergency numbers, clinic details: answered by fixed texts (`direct_reply`), never by the language model."""
         from app.industry_packs.healthcare import messages, tools as healthcare  # noqa: PLC0415
 
-        context = {"language": language}
+        context: dict[str, Any] = {"language": language}
+        if tool == "get_clinic_info" and db is not None and org_id is not None and hasattr(db, "begin_nested"):
+            from app.services import clinic_service  # noqa: PLC0415
+
+            try:
+                context["clinic"] = await clinic_service.get_clinic_fields(db, org_id)  # this organization's details, and only its own
+            except Exception:  # noqa: BLE001 - the environment fallback still answers
+                logger.exception("Could not read the clinic details")
         if tool == "triage_symptoms":
             data = await healthcare.triage_symptoms({"symptoms": message, "duration": "", "age": None}, context)
             reply = data["message"]  # already ends with the disclaimer

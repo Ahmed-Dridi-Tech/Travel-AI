@@ -889,8 +889,8 @@ async def test_the_soft_check_never_raises() -> None:
     assert await BillingService.warn_if_over_limit(Broken(), uuid.uuid4(), "api_call") is True  # type: ignore[arg-type]
 
 
-def test_hard_enforcement_is_marked_for_the_next_phase() -> None:
-    assert "Phase 7" in (billing_service.__doc__ or "")
+def test_the_module_says_limits_are_enforced_since_phase_7() -> None:
+    assert "*enforced*" in (billing_service.__doc__ or "") and "UsageLimitExceeded" in (billing_service.__doc__ or "")
 
 
 async def test_a_new_organization_starts_on_the_free_plan(shop: Shop) -> None:

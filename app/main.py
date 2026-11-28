@@ -18,6 +18,8 @@ from app.api.routes.analytics import router as analytics_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.inbox import router as inbox_router
+from app.api.routes.clinic import router as clinic_router
+from app.api.routes.events import router as events_router
 from app.api.routes.industry_packs import router as industry_packs_router
 from app.api.routes.usage import router as usage_router
 from app.api.routes.inquiries import router as inquiries_router
@@ -100,6 +102,8 @@ def create_app() -> FastAPI:
     app.include_router(tasks_router, prefix="/api/v1")
     app.include_router(industry_packs_router, prefix="/api/v1")
     app.include_router(usage_router, prefix="/api/v1")
+    app.include_router(clinic_router, prefix="/api/v1")
+    app.include_router(events_router, prefix="/api/v1")
 
     @app.get("/health", tags=["system"])
     async def health(db: AsyncSession = Depends(get_db)) -> dict[str, str]:

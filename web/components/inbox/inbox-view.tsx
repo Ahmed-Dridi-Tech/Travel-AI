@@ -22,6 +22,7 @@ import {
   type Team,
 } from "@/lib/inbox-api";
 import { atLeast } from "@/lib/roles";
+import { useOrgEvents, type OrgEvent } from "@/lib/use-org-events";
 import { useOverdueCount } from "@/lib/use-overdue-count";
 import { cn } from "@/lib/utils";
 
@@ -90,6 +91,26 @@ export function InboxView({ orgId, role }: { orgId: string; role: string }) {
     return () => clearInterval(timer);
   }, [allowed, selectedId, loadDetail]);
 
+  // live events: what happened is on screen at once; the polling above stays as the safety net
+  const [notice, setNotice] = useState<string | null>(null);
+  const refresh = useRef<ReturnType<typeof setTimeout>>();
+  const refreshSoon = useCallback(() => {
+    clearTimeout(refresh.current); // a burst of events is one reload, a moment later (the server has committed by then)
+    refresh.current = setTimeout(() => {
+      void loadList();
+      if (selected.current) void loadDetail(selected.current);
+    }, 400);
+  }, [loadList, loadDetail]);
+  useEffect(() => () => clearTimeout(refresh.current), []);
+  useOrgEvents(allowed ? orgId : null, (event: OrgEvent) => {
+    if (event.type === "conversation.created") {
+      const who = typeof event.data.customer_name === "string" && event.data.customer_name ? event.data.customer_name : "un client";
+      setNotice(`Nouvelle conversation de ${who}`);
+      setTimeout(() => setNotice(null), 6000);
+    }
+    if (event.type.startsWith("conversation.") || event.type === "message.received") refreshSoon();
+  });
+
   useEffect(() => {
     if (!allowed) return;
     inboxApi.assignees(orgId).then(setAssignees, () => undefined);
@@ -123,6 +144,11 @@ export function InboxView({ orgId, role }: { orgId: string; role: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {notice && (
+        <div role="status" data-testid="inbox-toast" className="fixed right-4 top-16 z-50 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm font-medium text-emerald-900 shadow-lg">
+          {notice}
+        </div>
+      )}
       <div className="flex items-center justify-between gap-3 border-b bg-white px-4 py-3 md:px-6">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">

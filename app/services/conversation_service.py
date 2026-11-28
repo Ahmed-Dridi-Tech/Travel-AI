@@ -33,11 +33,13 @@ from app.database.models import (
 )
 from app.database.models.base import utcnow
 from app.services import inquiry_rules
+from app.services.event_bus import EventBus
 from app.services.errors import ConflictError, InvalidInputError, NotFoundError
 from app.services.pagination import Page, clamp, like_pattern
 from app.services.sla_service import SLAService
 
 MAX_MESSAGE_CHARS = 10_000
+PREVIEW_CHARS = 80  # how much of a message an event carries
 MAX_TAGS = 20
 MAX_TAG_CHARS = 40
 INQUIRY_LABELS = {
@@ -106,10 +108,11 @@ async def list_messages(db: AsyncSession, org_id: uuid.UUID, conversation_id: uu
 async def add_message(
     db: AsyncSession, org_id: uuid.UUID, conversation_id: uuid.UUID, sender_type: SenderTypeEnum | str, content: str,
     sender_user_id: uuid.UUID | None = None, is_internal: bool = False, *, content_type: ContentTypeEnum = ContentTypeEnum.TEXT,
-    extra: dict[str, Any] | None = None, created_at: Any = None, source_message_id: uuid.UUID | None = None,
+    extra: dict[str, Any] | None = None, created_at: Any = None, source_message_id: uuid.UUID | None = None, notify: bool = True,
 ) -> InboxMessage:
     """Adds a line to the thread and moves the conversation's `last_message_at` (and `first_message_at` for the first one).
-    Only an agent (or the system) writes internal notes."""
+    Only an agent (or the system) writes internal notes. Dashboards watching the organization are told (`message.received`) unless `notify`
+    is false (the first copy of a chat into a new conversation: `conversation.created` says it)."""
     sender = _enum(SenderTypeEnum, sender_type, "sender_type")
     content = (content or "").strip()
     if not content:
@@ -132,13 +135,21 @@ async def add_message(
         conversation.first_message_at = when
     if conversation.last_message_at is None or when > conversation.last_message_at:
         conversation.last_message_at = when
+    if notify:
+        await EventBus.publish(
+            str(org_id), "message.received",
+            {
+                "conversation_id": str(conversation.id), "message_id": str(message.id), "sender_type": sender.value, "is_internal": is_internal,
+                "content_preview": content[:PREVIEW_CHARS],
+            },
+        )
     return message
 
 
-async def _event(db: AsyncSession, conversation: InboxConversation, text: str, **extra: Any) -> InboxMessage:
+async def _event(db: AsyncSession, conversation: InboxConversation, text: str, *, notify: bool = True, **extra: Any) -> InboxMessage:
     """A system line in the thread ("Assigned to Sarra"): what happened, for the agents. `extra["event"]` names it."""
     return await add_message(
-        db, conversation.organization_id, conversation.id, SenderTypeEnum.SYSTEM, text, content_type=ContentTypeEnum.EVENT, extra=extra
+        db, conversation.organization_id, conversation.id, SenderTypeEnum.SYSTEM, text, content_type=ContentTypeEnum.EVENT, extra=extra, notify=notify
     )
 
 
@@ -169,12 +180,16 @@ async def get_or_create_conversation(
     db.add(conversation)
     await db.flush()
     inquiry.inbox_conversation_id = conversation.id
-    await sync_chat_messages(db, conversation)
-    await _event(db, conversation, f"Inquiry recorded (reference {str(inquiry.id)[:8].upper()})", event="created", inquiry_id=str(inquiry.id))
+    await sync_chat_messages(db, conversation, notify=False)
+    await _event(db, conversation, f"Inquiry recorded (reference {str(inquiry.id)[:8].upper()})", event="created", inquiry_id=str(inquiry.id), notify=False)
+    await EventBus.publish(
+        str(org_id), "conversation.created",
+        {"conversation_id": str(conversation.id), "channel": conversation.channel.value, "customer_name": conversation.customer_name, "status": conversation.status.value},
+    )
     return conversation
 
 
-async def sync_chat_messages(db: AsyncSession, conversation: InboxConversation) -> int:
+async def sync_chat_messages(db: AsyncSession, conversation: InboxConversation, *, notify: bool = True) -> int:
     """Copies the chat messages the thread does not have yet (the customer's as `customer`, the assistant's as `ai`), in their original
     order and with their original times. Safe to repeat: a message already copied is skipped. Returns how many were added."""
     if conversation.chat_conversation_id is None:
@@ -188,7 +203,7 @@ async def sync_chat_messages(db: AsyncSession, conversation: InboxConversation) 
     for chat_message in new:
         await add_message(
             db, conversation.organization_id, conversation.id, SenderTypeEnum.CUSTOMER if chat_message.role == RoleEnum.USER else SenderTypeEnum.AI,
-            chat_message.content, created_at=chat_message.created_at, source_message_id=chat_message.id,
+            chat_message.content, created_at=chat_message.created_at, source_message_id=chat_message.id, notify=notify,
         )
     if any(m.role == RoleEnum.USER for m in new) and conversation.status in (*CLOSED_STATUSES, ConversationStatusEnum.PENDING):
         # the customer wrote again: the case is back (with whoever had it, else in the open list)
@@ -281,6 +296,10 @@ async def assign_conversation(
     conversation.status = ConversationStatusEnum.ASSIGNED
     await _event(db, conversation, f"Assigned to {' and '.join(names)}", event="assigned", user_id=str(user_id) if user_id else None,
                  team_id=str(team_id) if team_id else None, by=str(assigned_by) if assigned_by else None)
+    await EventBus.publish(
+        str(org_id), "conversation.assigned",
+        {"conversation_id": str(conversation.id), "assigned_to_user_id": str(user_id) if user_id else None, "assigned_to_team_id": str(team_id) if team_id else None},
+    )
     return conversation
 
 
@@ -291,6 +310,7 @@ async def resolve_conversation(db: AsyncSession, org_id: uuid.UUID, conversation
     conversation.status, conversation.resolved_at = ConversationStatusEnum.RESOLVED, utcnow()
     conversation.ai_paused = False  # the case is closed: if the customer writes again, the assistant answers (and the case reopens)
     await _event(db, conversation, f"Resolved by {await _user_name(db, resolved_by_user_id)}", event="resolved", by=str(resolved_by_user_id) if resolved_by_user_id else None)
+    await EventBus.publish(str(org_id), "conversation.resolved", {"conversation_id": str(conversation.id)})
     return conversation
 
 
@@ -315,6 +335,7 @@ async def human_takeover(db: AsyncSession, org_id: uuid.UUID, conversation_id: u
     if not conversation.ai_paused:
         conversation.ai_paused = True  # the customer is told a person has the case, and the assistant answers nothing until it is resumed
         await _event(db, conversation, AI_PAUSED_EVENT, event="ai_paused")
+    await EventBus.publish(str(org_id), "conversation.taken_over", {"conversation_id": str(conversation.id), "assigned_to_user_id": str(agent_user_id)})
     return conversation
 
 

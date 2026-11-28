@@ -101,6 +101,25 @@ async def get_current_org_member(
     return membership
 
 
+async def member_from_header_or_query_token(
+    db: AsyncSession, org_id: uuid.UUID, credentials: HTTPAuthorizationCredentials | None, query_token: str | None, *, min_role: str = "viewer",
+) -> Membership:
+    """The caller's membership of the organization, for a route a browser's EventSource calls (it cannot send an Authorization header).
+    The Authorization header wins; without one the `token` query parameter is used. Either way it is the same access token, decoded and
+    checked the same way as everywhere else (type, signature, expiry, active user), then membership and role: no shortcut for the query
+    form. A refresh token, or anything else, is a 401."""
+    raw = credentials.credentials if credentials is not None else (query_token or "").strip()
+    if not raw:
+        raise _unauthorized()
+    user = await _user_from_token(db, raw)
+    membership = await _membership(db, user.id, org_id)
+    if membership is None:
+        raise _forbidden()
+    if ROLE_RANK.get(membership.role, 0) < ROLE_RANK[min_role]:
+        raise _forbidden("Your role does not allow this action")
+    return membership
+
+
 def require_role(*roles: str):  # type: ignore[no-untyped-def]
     """Dependency factory: `Depends(require_role("admin", "owner"))` answers 403 for any other role."""
 

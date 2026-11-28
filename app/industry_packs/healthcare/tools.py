@@ -13,6 +13,7 @@ from app.core.config import get_settings
 from app.database.models import InquiryStatusEnum, InquiryTypeEnum
 from app.industry_packs.healthcare import messages
 from app.industry_packs.healthcare.routing import urgency_of
+from app.services.clinic_service import clean
 
 logger = logging.getLogger(__name__)
 
@@ -24,15 +25,22 @@ def _language(context: dict[str, Any] | None) -> str:
 
 
 async def get_clinic_info(params: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The clinic's name, address, phone, opening hours and specialties, from CLINIC_NAME / CLINIC_ADDRESS / CLINIC_PHONE / CLINIC_HOURS /
-    CLINIC_SPECIALTIES. What is not set says "Non configuré". The emergency numbers are always included."""
+    """The clinic's name, address, phone, opening hours and specialties. Each one comes from the organization's own details
+    (`context["clinic"]`: clinic_name, clinic_address, ... as saved in the dashboard), else from CLINIC_NAME / CLINIC_ADDRESS /
+    CLINIC_PHONE / CLINIC_HOURS / CLINIC_SPECIALTIES (a deployment-wide fallback), else says "Non configuré". Blank text is not a value.
+    The emergency numbers are always included."""
     settings = get_settings()
+    own = (context or {}).get("clinic") or {}
+
+    def pick(field: str, fallback: str | None) -> str | None:
+        return clean(own.get(f"clinic_{field}")) or clean(fallback)
+
     return {
-        "name": settings.clinic_name or "Clinique",
-        "address": settings.clinic_address or messages.NOT_CONFIGURED,
-        "phone": settings.clinic_phone or messages.NOT_CONFIGURED,
-        "hours": settings.clinic_hours or messages.NOT_CONFIGURED,
-        "specialties": [s.strip() for s in settings.clinic_specialties.split(",") if s.strip()],
+        "name": pick("name", settings.clinic_name) or "Clinique",
+        "address": pick("address", settings.clinic_address) or messages.NOT_CONFIGURED,
+        "phone": pick("phone", settings.clinic_phone) or messages.NOT_CONFIGURED,
+        "hours": pick("hours", settings.clinic_hours) or messages.NOT_CONFIGURED,
+        "specialties": [s.strip() for s in (pick("specialties", settings.clinic_specialties) or "").split(",") if s.strip()],
         "samu": messages.EMERGENCY_NUMBERS["samu"],
         "police": messages.EMERGENCY_NUMBERS["police"],
     }

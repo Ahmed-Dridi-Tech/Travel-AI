@@ -202,10 +202,45 @@ Agent versions (`POST .../agents/{id}/versions`) accept `industry_pack` (null, b
 
 | Method | Path | Role | What |
 |---|---|---|---|
-| GET | `/usage?year=&month=` | operator | The month's usage against the organization's plan (default: the current UTC month). `{plan, period: "2026-11", usage: {llm_tokens_input, llm_tokens_output, api_call, whatsapp_message, workflow_execution: {used, limit, pct}}, resources: {agents, knowledge_bases, team_members: {used, limit, pct}}}`. `limit` -1 = unlimited. Limits are **reported, not enforced** (Phase 7). 422 for a month outside 1-12 |
+| GET | `/usage?year=&month=` | operator | The month's usage against the organization's plan (default: the current UTC month). `{plan, period: "2026-11", usage: {llm_tokens_input, llm_tokens_output, api_call, whatsapp_message, workflow_execution: {used, limit, pct}}, resources: {agents, knowledge_bases, team_members: {used, limit, pct}}}`. `limit` -1 = unlimited. Limits are **enforced** since Phase 7 (see below). 422 for a month outside 1-12 |
 | GET | `/usage/events?event_type=&limit=100&offset=0` | **admin** | The usage log, newest first (`limit` 1-500), `{items, total, limit, offset}`. For debugging; operators get 403 |
 | GET | `/sla/overdue?limit=50` | operator | `{count, conversations: [...]}`: open, assigned and pending conversations whose `sla_due_at` has passed, most overdue first (`count` is the total, `conversations` is cut at `limit`) |
 
 `sla_due_at` is set when a conversation is created and again whenever its priority changes (`PATCH /conversations/{id}/priority`): urgent 1 h, high 2 h, normal 8 h, low 24 h, counted from that moment.
 
 Plans (`BillingService.PLAN_LIMITS`): `free` (default for a new organization), `starter`, `pro`. A plan name the table does not know counts as `free`.
+
+
+## Phase 7: billing enforcement, clinic details, live events (`/api/v1/organizations/{org_id}/...`)
+
+### Hard billing
+At a plan's limit, the work is refused **before** it happens, and nothing in the refusal says how much was used.
+
+| Where | What happens at the limit |
+|---|---|
+| `POST /api/v1/chat` (`api_call`) | **429** with `detail: {"error": "usage_limit_exceeded", "event_type": "api_call", "plan": "free", "message": "Limite mensuelle atteinte. Mettez à niveau votre plan pour continuer.", "upgrade_url": "/dashboard/billing"}`. No NLP, tool or model work is done, and a refused call is not counted |
+| Outbox WhatsApp message (`whatsapp_message`) | not sent; the event is marked `failed` with `last_error = "usage_limit_exceeded"` at once (no retries); other events carry on |
+| Workflow trigger (`workflow_execution`) | `WorkflowLimitError("Workflow limit exceeded: limit exceeded for workflow_execution")` before the run exists; the callers (a recorded inquiry, an approval) keep going without the workflow and log a warning |
+
+If the billing check itself fails (database trouble) the work is let through and a warning is logged. The voice agent talks to the orchestrator directly and is only checked softly (a warning).
+
+| Method | Path | Role | What |
+|---|---|---|---|
+| GET | `/billing` | operator | `{plan, limits, usage, upgrade_available, upgrade_to, upgrade_url, plans}`: the plan and its limits (-1 = unlimited), this month's usage per metered kind, the next plan up (`free` → `starter` → `pro`; `null` at the top), a dashboard path, and the limits of every plan |
+
+### Clinic details (per organization)
+| Method | Path | Role | What |
+|---|---|---|---|
+| GET | `/clinic-config` | operator | `{clinic_name, clinic_address, clinic_phone, clinic_hours, clinic_specialties}`; `null` for a field that is not set |
+| PATCH | `/clinic-config` | **admin** | Partial update: only the fields in the body change; `null` or blank clears one (stored as NULL, never as an empty string); an unknown field is a 422; lengths 120 / 300 / 40 / 200 / 500. Audited by field name |
+
+The healthcare assistant uses, for each field: the organization's value, else the `CLINIC_*` environment variable, else "Non configuré".
+
+### Live events (Server-Sent Events)
+| Method | Path | Role | What |
+|---|---|---|---|
+| GET | `/events/stream` | operator | `text/event-stream`. Token in the `Authorization` header, else in `?token=` (a browser `EventSource` cannot send headers): the same access token, checked the same way (a refresh token or an expired one is 401; a non-member or a viewer is 403). A `: connected` comment first, a `: keepalive` comment every 15 s, and one `data: {"type": ..., "data": {...}}` block per event. 429 when the organization already holds 50 streams open |
+
+Events (all carry `conversation_id`): `conversation.created` (`channel`, `customer_name`, `status`), `message.received` (`message_id`, `sender_type`, `is_internal`, `content_preview` = first 80 characters), `conversation.assigned` (`assigned_to_user_id`, `assigned_to_team_id`), `conversation.resolved`, `conversation.taken_over` (`assigned_to_user_id`). Events go to the organization's own subscribers only. The bus is **in-process**: one API instance.
+
+The dashboard does not use `?token=`: its session is an httpOnly cookie, so the browser opens `GET /api/events/{org_id}` on the Next app, which opens this stream with the token on the server.

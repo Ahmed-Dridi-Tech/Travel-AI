@@ -113,6 +113,10 @@ export class ApiError extends Error {
   }
 }
 
+/** Sent on `window` when a request is refused because the organization's plan limit is reached (429 usage_limit_exceeded). The dashboard
+ * shows "Limite atteinte" with a link to the billing page; the public chat does not listen, so a customer never sees it. */
+export const LIMIT_REACHED_EVENT = "rihla:limit-reached";
+
 async function detailOf(res: Response): Promise<unknown> {
   try {
     return ((await res.json()) as { detail?: unknown }).detail;
@@ -128,7 +132,13 @@ export async function request<T>(url: string, init: RequestInit = {}, timeoutMs 
     const res = await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
     if (res.status === 401) throw new ApiError("unauthorized", 401);
     if (res.status === 409) throw new ApiError("conflict", 409);
-    if (!res.ok) throw new ApiError("http", res.status, await detailOf(res));
+    if (!res.ok) {
+      const detail = await detailOf(res);
+      if (res.status === 429 && (detail as { error?: string } | undefined)?.error === "usage_limit_exceeded" && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(LIMIT_REACHED_EVENT));
+      }
+      throw new ApiError("http", res.status, detail);
+    }
     if (res.status === 204) return null as T; // no body (a removal)
     return (await res.json()) as T;
   } catch (err) {

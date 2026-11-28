@@ -1,6 +1,9 @@
-"""Plans and their limits. In this phase the limits are measured and reported, not enforced: going over logs a warning and nothing is refused.
+"""Plans and their limits.
 
-TODO(Phase 7): hard enforcement (a 429 / refusal when a limit is reached) and the upgrade prompt.
+Usage is *measured* by UsageService (which never raises) and *enforced* here, before the expensive thing happens: `enforce_limit` raises
+UsageLimitExceeded, and the caller turns that into its own refusal (a 429 on the chat endpoint, a failed outbox event for WhatsApp, a
+WorkflowLimitError for a workflow run). The refusal never says how much was used. `warn_if_over_limit` stays as the soft, logging-only
+check for the paths that are not enforced (the voice agent talks to the orchestrator directly).
 """
 
 import logging
@@ -17,6 +20,22 @@ from app.services.usage_service import UsageService
 logger = logging.getLogger(__name__)
 
 UNLIMITED = -1
+UPGRADE_URL = "/dashboard/billing"  # a path of the dashboard, never an external address
+UPGRADE_PATH: dict[str, str | None] = {"free": "starter", "starter": "pro", "pro": None}
+LIMIT_MESSAGE = "Limite mensuelle atteinte. Mettez à niveau votre plan pour continuer."
+
+
+class UsageLimitExceeded(Exception):
+    """The organization is at its plan's limit for `event_type`. Carries no numbers: what was used is not part of any refusal."""
+
+    def __init__(self, event_type: str, plan: str) -> None:
+        super().__init__(f"limit exceeded for {event_type}")
+        self.event_type = event_type
+        self.plan = plan
+
+    def detail(self) -> dict[str, str]:
+        """The body of the 429: what is refused and where to go. No counts, no limits."""
+        return {"error": "usage_limit_exceeded", "event_type": self.event_type, "plan": self.plan, "message": LIMIT_MESSAGE, "upgrade_url": UPGRADE_URL}
 
 PLAN_LIMITS: dict[str, dict[str, int]] = {
     "free": {
@@ -70,6 +89,42 @@ class BillingService:
         if used + quantity_to_add > limit:
             return False, f"limit exceeded for {event_type}"
         return True, None
+
+    @staticmethod
+    def effective_plan(plan: str | None) -> str:
+        """The plan whose limits apply: the organization's, or `free` for a name the table does not know."""
+        return plan if plan in PLAN_LIMITS else "free"
+
+    @staticmethod
+    async def enforce_limit(db: AsyncSession, organization_id: uuid.UUID, event_type: str, quantity_to_add: int = 1) -> None:
+        """Raises UsageLimitExceeded when adding `quantity_to_add` would take the organization over its plan. Call it BEFORE the work it
+        pays for. A failure of the check itself (the database, a missing organization) is logged and lets the work through: a billing
+        hiccup must not take the product down."""
+        try:
+            plan = (await db.execute(select(Organization.plan).where(Organization.id == organization_id))).scalar_one_or_none()
+            allowed, _ = await BillingService.check_limit(db, organization_id, plan, event_type, quantity_to_add)
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not check the %s limit for organization %s; letting it through", event_type, organization_id, exc_info=True)
+            return
+        if not allowed:
+            logger.warning("Organization %s (plan %s) is at its %s limit: refused", organization_id, plan or "free", event_type)
+            raise UsageLimitExceeded(event_type, BillingService.effective_plan(plan))
+
+    @staticmethod
+    async def get_billing_summary(db: AsyncSession, organization_id: uuid.UUID, plan: str | None) -> dict[str, Any]:
+        """The plan, its limits, this month's usage and where the organization can go from here."""
+        shown = BillingService.effective_plan(plan)
+        used = await UsageService.get_current_month_summary(db, organization_id)
+        upgrade_to = UPGRADE_PATH[shown]
+        return {
+            "plan": shown,
+            "limits": dict(PLAN_LIMITS[shown]),
+            "usage": {key: used.get(key, 0) for key in METERED},
+            "upgrade_available": upgrade_to is not None,
+            "upgrade_to": upgrade_to,
+            "upgrade_url": UPGRADE_URL,
+            "plans": {name: dict(limits) for name, limits in PLAN_LIMITS.items()},  # every tier, so a page can compare without copying the numbers
+        }
 
     @staticmethod
     async def warn_if_over_limit(db: AsyncSession, organization_id: uuid.UUID, event_type: str, quantity_to_add: int = 0) -> bool:

@@ -1,0 +1,11 @@
+# Railway: build the Dockerfile, run the migrations, start the API. DATABASE_URL comes from the PostgreSQL plugin; the rest of the
+# environment is listed in docs/DEPLOYMENT.md.
+[build]
+builder = "dockerfile"
+
+[deploy]
+startCommand = "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT"
+healthcheckPath = "/health"
+healthcheckTimeout = 30
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 3
